@@ -338,6 +338,9 @@ _ENGLISH = {
     "main.locate.translation": "Locate in translation",
     "main.locate.original": "Locate in original",
     "main.locate.busy": "Locating...",
+    "main.locate.cancel": "Cancel (Esc)",
+    "main.locate.not_found": "No match found",
+    "main.locate.failed": "Couldn't locate",
     "main.placeholder.dictionary": (
         "Type or paste a word, phrase or term to look up...\n"
         "Press Ctrl + Enter to look it up"
@@ -713,6 +716,9 @@ _SIMPLIFIED_CHINESE = {
     "main.locate.translation": "定位译文",
     "main.locate.original": "定位原文",
     "main.locate.busy": "定位中...",
+    "main.locate.cancel": "取消（Esc）",
+    "main.locate.not_found": "未找到对应内容",
+    "main.locate.failed": "定位失败",
     "main.placeholder.dictionary": "在此输入或粘贴需要查词的单词、短语或术语...\n按 Ctrl + Enter 开始查词",
     "main.placeholder.translate": "在此输入或粘贴需要翻译的文本...\n按 Ctrl + Enter 开始翻译",
     "main.placeholder.result": "译文将显示在这里。",

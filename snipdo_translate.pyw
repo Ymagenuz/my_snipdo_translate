@@ -141,6 +141,7 @@ from ui_controls import (
 )
 from ui_dialogs import BUTTON_STYLE, ask_text, show_warning
 from ui_history import HistoryPanel, history_time_label
+import ui_motion
 from ui_motion import SmoothScroller, TextReveal, fade_in, fade_opacity
 from ui_ocr import (
     ImageDropHint,
@@ -178,7 +179,7 @@ from PyQt6.QtGui import (
     QKeySequence, QPainter, QPen, QPainterPath, QPixmap, QRegion, QTransform
 )
 from PyQt6.QtCore import (
-    Qt, pyqtSignal, QThread, QObject, QTimer, QByteArray, QBuffer,
+    Qt, pyqtSignal, pyqtSlot, QThread, QObject, QTimer, QByteArray, QBuffer,
     QIODevice, QMimeData, QKeyCombination, QAbstractNativeEventFilter,
     QEvent, QLocale, QPoint, QPointF, QRectF, QSize
 )
@@ -3351,14 +3352,15 @@ def pane_message_format(error: bool = False) -> QTextCharFormat:
 SOURCE_BOX_TINT = "#FBFCFF"
 
 # Fill in color and hover: the Locate button takes the colour of the side
-# it finds the text in.
+# it finds the text in. While it waits, its padding makes room for the arc
+# and the cross LocateButton draws.
 LOCATE_BUTTON_STYLE = """
     QPushButton {{
         background-color: {color};
         color: white;
         border: none;
         border-radius: 6px;
-        padding: 3px 10px;
+        padding: {padding};
         font-family: 'Segoe UI', 'Microsoft YaHei UI';
         font-weight: 600;
         font-size: 12px;
@@ -3367,6 +3369,25 @@ LOCATE_BUTTON_STYLE = """
         background-color: {hover};
     }}
 """
+LOCATE_PADDING = "3px 10px"
+LOCATE_BUSY_PADDING = "3px 34px 3px 26px"
+
+# Locate found nothing, or couldn't ask: said for a moment on the button,
+# in the colours of the window's notices.
+LOCATE_NOTICE_STYLE = """
+    QPushButton {{
+        background-color: {background};
+        color: {color};
+        border: 1px solid {border};
+        border-radius: 6px;
+        padding: 2px 9px;
+        font-family: 'Segoe UI', 'Microsoft YaHei UI';
+        font-weight: 600;
+        font-size: 12px;
+    }}
+"""
+LOCATE_NOT_FOUND_COLORS = {"background": "#F4F4F5", "color": "#909399", "border": "#E9E9EB"}
+LOCATE_FAILED_COLORS = {"background": "#FEF0F0", "color": "#C45656", "border": "#FBD5D5"}
 
 RESULT_ERROR_NOTICE_STYLE = """
     #resultNotice {
@@ -3425,20 +3446,117 @@ RESULT_INFO_NOTICE_STYLE = """
 """
 
 
+class LocateButton(QPushButton):
+    """The floating Locate button.
+
+    While Locate waits for the model it turns an arc before its text and
+    shows a cross after it, for a click then cancels. With Windows'
+    animation effects off the arc stands still.
+    """
+
+    SPIN_INTERVAL_MS = 30
+    # Degrees per tick: about a turn a second.
+    SPIN_STEP = 11
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._busy = False
+        self._angle = 0
+        self._spin = QTimer(self)
+        self._spin.setInterval(self.SPIN_INTERVAL_MS)
+        self._spin.timeout.connect(self._turn)
+
+    def is_busy(self) -> bool:
+        return self._busy
+
+    def is_spinning(self) -> bool:
+        return self._spin.isActive()
+
+    def set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self._spin_if_shown()
+        self.update()
+
+    def _spin_if_shown(self) -> None:
+        if self._busy and self.isVisible() and ui_motion.animations_enabled():
+            self._spin.start()
+        else:
+            self._spin.stop()
+
+    def _turn(self) -> None:
+        self._angle = (self._angle + self.SPIN_STEP) % 360
+        self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._spin_if_shown()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._spin.stop()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self._busy:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        middle = self.height() / 2
+        faint = QColor(255, 255, 255, 110)
+        white = QColor("#FFFFFF")
+
+        # The arc turns on a faint ring, in the left padding.
+        ring = QRectF(10, middle - 5, 10, 10)
+        pen = QPen(faint, 1.6)
+        painter.setPen(pen)
+        painter.drawEllipse(ring)
+        pen.setColor(white)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        # Qt counts angles anticlockwise, in sixteenths of a degree.
+        painter.drawArc(ring, -self._angle * 16, 100 * 16)
+
+        # A divider, then the cross, in the right padding.
+        cross = 7
+        left = self.width() - 10 - cross
+        painter.setPen(QPen(faint, 1))
+        painter.drawLine(QPointF(left - 8.5, middle - 6), QPointF(left - 8.5, middle + 6))
+        pen = QPen(white, 1.5)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        top = middle - cross / 2
+        painter.drawLine(QPointF(left, top), QPointF(left + cross, top + cross))
+        painter.drawLine(QPointF(left + cross, top), QPointF(left, top + cross))
+        painter.end()
+
+
 class CounterpartLocator(QObject):
     """Locate: highlight in one text what is selected in the other.
 
     Select text in the source or the translation and a floating button
-    offers to find it in the other one. A whole sentence that appears
-    there as it is is found at once; anything else asks the model. A
-    click in either text drops the highlight; scrolling keeps it.
+    offers to find it in the other one; it stays beside the selection as
+    the text scrolls. A whole sentence that appears there as it is is
+    found at once; anything else asks the model. From the click on, the
+    selection is tinted in its side's colour, so clicks and scrolling
+    while the model looks lose nothing; a new selection, Esc or a click
+    on the button cancels. The answer tints the counterpart in the other
+    text, or the button says for a moment that nothing was found. A click
+    in either text or Esc drops the located pair; scrolling keeps it.
 
     host is the main window, for its text matching and API key; origin and
     result are the pair of views, which glide with a smooth_scroller; the
     button floats in container; enabled says whether the pair can be
     located now; keep gives a view's own highlights, such as search
-    matches, which Locate keeps when it draws or clears its own.
+    matches, which Locate keeps when it draws or clears its own. Esc
+    counts in the views and the container, and in widgets passed to
+    watch_keys.
+
+    state is idle, offered (the button shows), locating, located or
+    notice (the button says why nothing was found).
     """
+
+    NOTICE_MS = 1600
+    NOTICE_FADE_MS = 260
 
     def __init__(self, host, origin, result, container, enabled, keep=None):
         super().__init__(container)
@@ -3448,81 +3566,165 @@ class CounterpartLocator(QObject):
         self.container = container
         self.enabled = enabled
         self.keep = keep or (lambda _view: [])
+        self.state = "idle"
         self.align_thread = None
+        # Requests dropped while still running, kept until they end so Qt
+        # doesn't destroy a running thread.
+        self.dropped_threads = []
         self.selection_source = None
         self.selection_range = None
+        self.anchor_position = 0
         self.highlight_source = None
         self.target_widget = None
         self.selected_text = ""
         self.selected_sentence = ""
         self.selection_is_sentence = False
 
-        self.button = QPushButton(container)
-        self.button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.button = LocateButton(container)
         self.button.setFixedHeight(26)
-        self.button.setStyleSheet(LOCATE_BUTTON_STYLE.format(color="#0E8A7D", hover="#0B7A6F"))
-        self.button.clicked.connect(self.locate)
+        self.button.clicked.connect(self.on_button_clicked)
+        # Modern tooltips attach to widgets that have one, so give it its
+        # cancel tip for that, then none until it waits.
+        self.button.setToolTip(tr("main.locate.cancel"))
+        use_modern_tooltips(self.button)
+        self.button.setToolTip("")
+        self.style_offer("origin")
         self.button.hide()
+
+        self.notice_timer = QTimer(self)
+        self.notice_timer.setSingleShot(True)
+        self.notice_timer.timeout.connect(self.end_notice)
 
         origin.selectionChanged.connect(lambda: self.on_selection_changed("origin"))
         result.selectionChanged.connect(lambda: self.on_selection_changed("result"))
-        # Mouse presses on the text itself; wheel and scroll bars stay out.
-        origin.viewport().installEventFilter(self)
-        result.viewport().installEventFilter(self)
+        for view in (origin, result):
+            # Mouse presses on the text itself; wheel and scroll bars stay out.
+            view.viewport().installEventFilter(self)
+            # Esc where the keys go.
+            view.installEventFilter(self)
+            view.verticalScrollBar().valueChanged.connect(self.follow_selection)
+        container.installEventFilter(self)
+
+    def watch_keys(self, widget):
+        """Let Esc pressed anywhere in widget cancel or clear Locate too."""
+        widget.installEventFilter(self)
 
     def reset(self, clear_highlights=True):
         self.cancel()
+        self.state = "idle"
         self.selection_source = None
         self.selection_range = None
         self.target_widget = None
         self.selected_text = ""
         self.selected_sentence = ""
         self.selection_is_sentence = False
-        self.button.setEnabled(True)
+        self.notice_timer.stop()
+        self.button.set_busy(False)
         self.button.hide()
         if clear_highlights:
             self.clear_highlights()
 
     def cancel(self):
-        if self.align_thread and self.align_thread.isRunning():
+        """Stop asking the model, waiting a moment for the request to end."""
+        thread = self.align_thread
+        if thread and thread.isRunning():
             log("[UI] cancel_current_alignment")
-            self.align_thread.request_stop()
-            self.align_thread.wait(300)
+            thread.request_stop()
+            thread.wait(300)
+            self._keep_until_finished(thread)
+
+    def drop_request(self):
+        """Let the model's answer go unused, without waiting for it."""
+        thread = self.align_thread
+        if thread is not None and thread.isRunning():
+            thread.request_stop()
+            self._keep_until_finished(thread)
+
+    def _keep_until_finished(self, thread):
+        if thread.isRunning() and not any(thread is kept for kept in self.dropped_threads):
+            self.dropped_threads.append(thread)
 
     def clear_highlights(self):
         for view in (self.origin, self.result):
             view.setExtraSelections(self.keep(view))
         self.highlight_source = None
 
+    def mark(self, view, start, end):
+        """Tint a span in its side's colour: blue in the source, teal in the translation."""
+        cursor = view.textCursor()
+        cursor.setPosition(start)
+        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+
+        selection = QTextEdit.ExtraSelection()
+        selection.cursor = cursor
+        selection.format = QTextCharFormat()
+        selection.format.setBackground(
+            QColor("#DCE7FD" if view is self.origin else "#D2F1ED")
+        )
+        selection.format.setForeground(QColor("#1F2D3D"))
+        view.setExtraSelections([*self.keep(view), selection])
+
+    @staticmethod
+    def clear_selection(view):
+        """Drop a text's selection where it is, without scrolling it."""
+        cursor = view.textCursor()
+        if cursor.hasSelection():
+            scroll_bar = view.verticalScrollBar()
+            position = scroll_bar.value()
+            cursor.clearSelection()
+            view.setTextCursor(cursor)
+            scroll_bar.setValue(position)
+
     def eventFilter(self, watched, event):
+        kind = event.type()
         if (
-            event.type() == QEvent.Type.MouseButtonPress
+            kind == QEvent.Type.MouseButtonPress
             and event.button() == Qt.MouseButton.LeftButton
         ):
             if watched is self.origin.viewport():
                 self.dismiss(self.result)
             elif watched is self.result.viewport():
                 self.dismiss(self.origin)
+        elif (
+            kind == QEvent.Type.KeyPress
+            and event.key() == Qt.Key.Key_Escape
+            and self.escape()
+        ):
+            return True
         return super().eventFilter(watched, event)
 
     def dismiss(self, other_widget):
-        """A click in either text drops the located pair; scrolling keeps it."""
-        if self.align_thread is not None and self.align_thread.isRunning():
-            # Do not block the click; a late answer finds no target and is dropped.
-            self.align_thread.request_stop()
+        """A click in either text drops the located pair; scrolling keeps it.
+
+        While the model is still looking, the click changes nothing: what
+        is being located stays tinted, and its answer still comes.
+        """
+        if self.state == "locating":
+            return
+        self.state = "idle"
         self.target_widget = None
-        self.button.setEnabled(True)
+        self.notice_timer.stop()
         self.button.hide()
         self.clear_highlights()
-
         # The clicked text clears its own selection; the other one keeps its view.
-        cursor = other_widget.textCursor()
-        if cursor.hasSelection():
-            scroll_bar = other_widget.verticalScrollBar()
-            position = scroll_bar.value()
-            cursor.clearSelection()
-            other_widget.setTextCursor(cursor)
-            scroll_bar.setValue(position)
+        self.clear_selection(other_widget)
+
+    def escape(self) -> bool:
+        """Esc cancels a Locate under way, drops the located pair or the notice."""
+        if self.state == "locating":
+            self.stop_locating()
+            return True
+        if self.state == "located":
+            self.state = "idle"
+            self.target_widget = None
+            self.clear_highlights()
+            for view in (self.origin, self.result):
+                self.clear_selection(view)
+            return True
+        if self.state == "notice":
+            self.end_notice(fade=False)
+            return True
+        return False
 
     def on_selection_changed(self, source_name):
         if not self.enabled():
@@ -3531,57 +3733,98 @@ class CounterpartLocator(QObject):
 
         source_widget = self.origin if source_name == "origin" else self.result
         cursor = source_widget.textCursor()
-        if not cursor.hasSelection():
-            self.button.hide()
-            return
-
         start = min(cursor.selectionStart(), cursor.selectionEnd())
         end = max(cursor.selectionStart(), cursor.selectionEnd())
         if start == end:
-            self.button.hide()
+            # Only an offer goes with its selection; a click that just moves
+            # the caret leaves a Locate under way alone.
+            if self.state == "offered":
+                self.state = "idle"
+                self.button.hide()
             return
 
+        if self.state == "locating":
+            # A new selection is a new question; the old answer goes unused.
+            self.drop_request()
+        elif self.state == "notice":
+            self.notice_timer.stop()
+            # Hidden first, so the offer fades in anew over the fading notice.
+            self.button.hide()
+
         self.clear_highlights()
+        self.state = "offered"
         self.selection_source = source_name
         self.selection_range = (start, end)
+        self.anchor_position = cursor.position()
+        self.style_offer(source_name)
 
+        appearing = self.button.isHidden()
+        self.place_button()
+        self.button.show()
+        self.button.raise_()
+        if appearing:
+            fade_in(self.button)
+
+    def side_colors(self):
+        # The side the text is found in: teal for the translation, blue for the source.
+        if self.selection_source == "result":
+            return "#2F62D6", "#2756C2"
+        return "#0E8A7D", "#0B7A6F"
+
+    def style_offer(self, source_name):
         button = self.button
+        button.set_busy(False)
+        button.setToolTip("")
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.setText(
             tr("main.locate.translation" if source_name == "origin" else "main.locate.original")
         )
         color, hover = ("#0E8A7D", "#0B7A6F") if source_name == "origin" else ("#2F62D6", "#2756C2")
-        button.setStyleSheet(LOCATE_BUTTON_STYLE.format(color=color, hover=hover))
+        button.setStyleSheet(
+            LOCATE_BUTTON_STYLE.format(color=color, hover=hover, padding=LOCATE_PADDING)
+        )
         button.adjustSize()
 
-        rect = source_widget.cursorRect(cursor)
-        global_pos = source_widget.viewport().mapToGlobal(rect.topRight())
+    def style_busy(self):
+        button = self.button
+        color, hover = self.side_colors()
+        button.setText(tr("main.locate.busy"))
+        button.setStyleSheet(
+            LOCATE_BUTTON_STYLE.format(color=color, hover=hover, padding=LOCATE_BUSY_PADDING)
+        )
+        button.setToolTip(tr("main.locate.cancel"))
+        button.set_busy(True)
+        button.adjustSize()
+
+    def place_button(self):
+        """Float the button above where the selection ends, inside container.
+
+        Scrolled out of sight, the selection leaves the button waiting at
+        the edge of its view that it went past.
+        """
+        source_widget = self.origin if self.selection_source == "origin" else self.result
+        document = source_widget.document()
+        anchor = QTextCursor(document)
+        anchor.setPosition(min(self.anchor_position, max(0, document.characterCount() - 1)))
+        rect = source_widget.cursorRect(anchor)
+        viewport = source_widget.viewport()
+        top = min(max(rect.top(), 0), max(0, viewport.height() - rect.height()))
+        global_pos = viewport.mapToGlobal(QPoint(rect.right(), top))
         pos = self.container.mapFromGlobal(global_pos)
 
+        button = self.button
         margin = 6
         x = min(max(margin, pos.x() + 8), max(margin, self.container.width() - button.width() - margin))
         y = min(max(margin, pos.y() - button.height() - 8), max(margin, self.container.height() - button.height() - margin))
-
-        appearing = button.isHidden()
         button.move(x, y)
-        button.show()
-        button.raise_()
-        if appearing:
-            fade_in(button)
+
+    def follow_selection(self, _value=None):
+        """Keep the button beside its selection while the text scrolls."""
+        if self.selection_source and self.button.isVisible():
+            self.place_button()
 
     def highlight_range(self, widget, start, end):
-        cursor = widget.textCursor()
-        cursor.setPosition(start)
-        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
-
-        selection = QTextEdit.ExtraSelection()
-        selection.cursor = cursor
-        selection.format = QTextCharFormat()
-        # A tint of the side's own colour: blue in the source, teal in the translation.
-        selection.format.setBackground(
-            QColor("#DCE7FD" if widget is self.origin else "#D2F1ED")
-        )
-        selection.format.setForeground(QColor("#1F2D3D"))
-        widget.setExtraSelections([*self.keep(widget), selection])
+        self.mark(widget, start, end)
 
         view_cursor = widget.textCursor()
         view_cursor.setPosition(start)
@@ -3590,6 +3833,29 @@ class CounterpartLocator(QObject):
             widget.setTextCursor(view_cursor)
             widget.ensureCursorVisible()
 
+    def on_button_clicked(self):
+        if self.state == "locating":
+            self.stop_locating()
+        elif self.state == "notice":
+            self.end_notice(fade=False)
+        else:
+            self.locate()
+
+    def stop_locating(self):
+        """Cancel the Locate under way: its request is dropped and its tint goes."""
+        self.drop_request()
+        self.state = "idle"
+        self.target_widget = None
+        self.button.set_busy(False)
+        self.button.hide()
+        self.clear_highlights()
+
+    def give_up(self):
+        self.state = "idle"
+        self.target_widget = None
+        self.clear_highlights()
+        self.button.hide()
+
     def locate(self):
         host = self.host
         if not self.enabled():
@@ -3597,7 +3863,7 @@ class CounterpartLocator(QObject):
             return
 
         if not self.selection_source or not self.selection_range:
-            self.button.hide()
+            self.give_up()
             return
 
         selection_start, selection_end = self.selection_range
@@ -3605,23 +3871,24 @@ class CounterpartLocator(QObject):
         result_text = self.result.toPlainText()
 
         if self.selection_source == "origin":
+            source_widget = self.origin
             source_text = origin_text
             target_text = result_text
             self.target_widget = self.result
-            self.origin.setExtraSelections(self.keep(self.origin))
         else:
+            source_widget = self.result
             source_text = result_text
             target_text = origin_text
             self.target_widget = self.origin
-            self.result.setExtraSelections(self.keep(self.result))
+        self.clear_highlights()
 
         selected_text = source_text[selection_start:selection_end].strip()
         if not selected_text or not target_text.strip():
-            self.button.hide()
+            self.give_up()
             return
 
         if not host.meaningful_selection(source_text, selection_start, selection_end):
-            self.button.hide()
+            self.give_up()
             return
 
         sentence_start, sentence_end = host.containing_sentence_range(source_text, selection_start, selection_end)
@@ -3640,22 +3907,26 @@ class CounterpartLocator(QObject):
         self.selected_sentence = selected_sentence
         self.selection_is_sentence = selection_is_sentence
 
+        # What is being located stays tinted, whatever is clicked meanwhile.
+        self.mark(source_widget, selection_start, selection_end)
+
         direct_ranges = host.find_text_ranges(target_text, selected_text) if selection_is_sentence else []
         if selection_is_sentence and len(direct_ranges) == 1:
             direct_range = direct_ranges[0]
             self.highlight_range(self.target_widget, direct_range[0], direct_range[1])
             self.highlight_source = "result" if self.target_widget is self.result else "origin"
+            self.state = "located"
             self.button.hide()
             return
 
         if not host.ensure_api_key():
-            self.button.hide()
+            self.give_up()
             return
 
-        self.cancel()
-        self.button.setEnabled(False)
-        self.button.setText(tr("main.locate.busy"))
-        self.button.adjustSize()
+        self.drop_request()
+        self.state = "locating"
+        self.style_busy()
+        self.place_button()
 
         left_context, right_context = host.selection_context(source_text, selection_start, selection_end)
         self.align_thread = AlignmentThread(
@@ -3673,20 +3944,28 @@ class CounterpartLocator(QObject):
 
     def on_alignment_finished(self, success, match_data, error_msg):
         sender = self.sender()
-        if sender is not None and sender is not self.align_thread:
+        if sender is not None:
+            for index, thread in enumerate(self.dropped_threads):
+                if thread is sender:
+                    # A dropped request has ended and may be let go.
+                    del self.dropped_threads[index]
+                    sender.wait(200)
+                    break
+            if sender is not self.align_thread:
+                return
+        if self.state != "locating":
+            # Cancelled, or another selection made, while the model looked.
             return
 
         host = self.host
-        self.button.setEnabled(True)
-
+        target_widget = self.target_widget
         if not success:
             log(f"[UI] alignment failed: {error_msg}")
-            self.button.hide()
+            self.show_notice("main.locate.failed", LOCATE_FAILED_COLORS)
             return
 
-        target_widget = self.target_widget
         if target_widget is None:
-            self.button.hide()
+            self.give_up()
             return
 
         if isinstance(match_data, dict):
@@ -3728,17 +4007,69 @@ class CounterpartLocator(QObject):
 
         if not target_range:
             log(f"[UI] alignment match not found in target text: {repr(matched_text[:120])}")
-            self.button.hide()
+            self.show_notice("main.locate.not_found", LOCATE_NOT_FOUND_COLORS)
             return
 
         if host.match_too_broad(self.selected_text, matched_text):
             log(f"[UI] alignment match rejected as too broad: {repr(matched_text[:120])}")
-            self.button.hide()
+            self.show_notice("main.locate.not_found", LOCATE_NOT_FOUND_COLORS)
             return
 
         self.highlight_range(target_widget, target_range[0], target_range[1])
         self.highlight_source = "result" if target_widget is self.result else "origin"
+        self.state = "located"
+        self.button.set_busy(False)
         self.button.hide()
+
+    def show_notice(self, key, colors):
+        """Say for a moment, on the button, why nothing was tinted."""
+        self.clear_highlights()
+        self.state = "notice"
+        self.target_widget = None
+        button = self.button
+        button.set_busy(False)
+        button.setToolTip("")
+        button.setCursor(Qt.CursorShape.ArrowCursor)
+        button.setText(tr(key))
+        button.setStyleSheet(LOCATE_NOTICE_STYLE.format(**colors))
+        button.adjustSize()
+        self.place_button()
+        self.notice_timer.start(self.NOTICE_MS)
+
+    def end_notice(self, fade=True):
+        if self.state != "notice":
+            return
+        self.notice_timer.stop()
+        button = self.button
+        effect = button.graphicsEffect()
+        if effect is None:
+            effect = QGraphicsOpacityEffect(button)
+            effect.setEnabled(False)
+            button.setGraphicsEffect(effect)
+        if not (
+            fade
+            and button.isVisible()
+            and ui_motion.animations_enabled()
+            and isinstance(effect, QGraphicsOpacityEffect)
+        ):
+            self.state = "idle"
+            button.hide()
+            return
+        effect.setEnabled(True)
+        fade_opacity(
+            effect, 0.0, duration=self.NOTICE_FADE_MS, finished=self.notice_faded
+        )
+
+    @pyqtSlot()
+    def notice_faded(self):
+        # A new offer stops the fade before it ends, so this is the notice's.
+        if self.state == "notice":
+            self.state = "idle"
+            self.button.hide()
+        effect = self.button.graphicsEffect()
+        if isinstance(effect, QGraphicsOpacityEffect):
+            effect.setOpacity(1.0)
+            effect.setEnabled(False)
 
 
 class TranslationWindow(QWidget):
@@ -5220,6 +5551,8 @@ class TranslationWindow(QWidget):
             self, self.txt_origin, self.txt_result, self.card_frame,
             self.alignment_feature_enabled,
         )
+        # Esc anywhere in the window cancels or clears it.
+        self.locator.watch_keys(self)
 
         main_layout.addWidget(self.card_frame)
 
@@ -7102,11 +7435,15 @@ class TranslationWindow(QWidget):
         follow(self.btn_translate, ("main.translate", *busy_keys))
         self.keep_translate_width()
         follow(self.btn_copy, ("main.copy", "main.copied", *busy_keys))
-        follow(
-            self.btn_align_selection,
-            ("main.locate.translation", "main.locate.original", "main.locate.busy"),
+        locate_keys = (
+            "main.locate.translation", "main.locate.original", "main.locate.busy",
+            "main.locate.not_found", "main.locate.failed",
         )
-        self.btn_align_selection.adjustSize()
+        for locator in (self.locator, self.history_locator):
+            follow(locator.button, locate_keys)
+            if locator.button.is_busy():
+                locator.button.setToolTip(tr("main.locate.cancel"))
+            locator.button.adjustSize()
 
         self.refresh_shortcut_status()
         self.refresh_api_status()

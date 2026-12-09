@@ -1781,8 +1781,11 @@ def test_history_window_entries_offer_locate_and_keep_search_marks(
         for item in panel.result_view.extraSelections()
     ]
     assert located == [("第二句。", "#d2f1ed")]
-    # The search's mark in the source stays, and the main window is untouched.
-    assert [item.cursor.selectedText() for item in panel.source_view.extraSelections()] == ["Second"]
+    # The search's mark in the source stays beside the located selection's
+    # tint, and the main window is untouched.
+    assert [
+        item.cursor.selectedText() for item in panel.source_view.extraSelections()
+    ] == ["Second", "Second sentence."]
     assert locator.button.isHidden()
     assert window.txt_result.extraSelections() == []
     assert not workers[-1].stop_requested
@@ -2001,30 +2004,214 @@ def test_locate_button_fades_in_and_the_view_glides_to_the_counterpart(
     )
 
 
-def test_click_while_locating_drops_the_late_answer(
-    app, edit_window, alignment_workers, qapp
-):
-    window, _workers = edit_window
+def _start_locating(app, window, workers, qapp, source="First sentence. Second sentence."):
     window.show()
     window.load_history_entry({
         "mode": "en2zh",
-        "source": "First sentence. Second sentence.",
+        "source": source,
         "result": "第一句。第二句。",
     })
     qapp.processEvents()
     _select_text(window.txt_origin, "Second", app)
     window.btn_align_selection.click()
-    assert window.btn_align_selection.text() == "Locating..."
+    assert window.locator.state == "locating"
+    return workers[-1]
+
+
+def _marked(view):
+    return [item.cursor.selectedText() for item in view.extraSelections()]
+
+
+@pytest.mark.parametrize("clicked", ["txt_origin", "txt_result"])
+def test_click_while_locating_keeps_it_going(
+    app, edit_window, alignment_workers, qapp, clicked
+):
+    window, _workers = edit_window
+    worker = _start_locating(app, window, alignment_workers, qapp)
+    button = window.btn_align_selection
+    assert button.text() == "Locating..."
+    assert button.toolTip() == "Cancel (Esc)"
+    assert button.is_busy()
+    # What is being located is tinted from the click on.
+    assert _marked(window.txt_origin) == ["Second"]
 
     QTest.mouseClick(
-        window.txt_result.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(4, 4)
+        getattr(window, clicked).viewport(), Qt.MouseButton.LeftButton, pos=QPoint(4, 4)
     )
-    alignment_workers[-1].answer("第二句")
 
-    assert alignment_workers[-1].stop_requested
+    assert not worker.stop_requested
+    assert not button.isHidden()
+    assert button.text() == "Locating..."
+    assert _marked(window.txt_origin) == ["Second"]
+
+    worker.answer("第二句")
+
+    assert _marked(window.txt_result) == ["第二句"]
+    assert _marked(window.txt_origin) == ["Second"]
+    assert button.isHidden()
+    assert not button.is_busy()
+
+
+def test_new_selection_while_locating_drops_the_old_answer(
+    app, edit_window, alignment_workers, qapp
+):
+    window, _workers = edit_window
+    worker = _start_locating(app, window, alignment_workers, qapp)
+
+    _select_text(window.txt_origin, "First", app)
+
+    assert worker.stop_requested
+    assert window.btn_align_selection.text() == "Locate in translation"
+    assert not window.btn_align_selection.isHidden()
+    assert not window.btn_align_selection.is_busy()
+    assert window.txt_origin.extraSelections() == []
+
+    worker.answer("第二句")
+
     assert window.txt_result.extraSelections() == []
+    assert window.locator.state == "offered"
+
+
+def test_esc_cancels_locating_then_clears_the_located_pair(
+    app, edit_window, alignment_workers, qapp
+):
+    window, _workers = edit_window
+    worker = _start_locating(app, window, alignment_workers, qapp)
+
+    QTest.keyClick(window.txt_origin, Qt.Key.Key_Escape)
+
+    assert worker.stop_requested
     assert window.btn_align_selection.isHidden()
-    assert window.btn_align_selection.isEnabled()
+    assert window.txt_origin.extraSelections() == []
+    worker.answer("第二句")
+    assert window.txt_result.extraSelections() == []
+
+    _select_text(window.txt_origin, "First", app)
+    window.btn_align_selection.click()
+    alignment_workers[-1].answer("第一句")
+    assert _marked(window.txt_result) == ["第一句"]
+
+    QTest.keyClick(window.txt_result, Qt.Key.Key_Escape)
+
+    assert window.txt_result.extraSelections() == []
+    assert window.txt_origin.extraSelections() == []
+    assert not window.txt_origin.textCursor().hasSelection()
+    assert window.locator.state == "idle"
+
+
+def test_the_busy_button_spins_and_a_click_on_it_cancels(
+    app, edit_window, alignment_workers, qapp, motion_on
+):
+    window, _workers = edit_window
+    worker = _start_locating(app, window, alignment_workers, qapp)
+    button = window.btn_align_selection
+    assert button.is_spinning()
+
+    button.click()
+
+    assert worker.stop_requested
+    assert button.isHidden()
+    assert not button.is_spinning()
+    assert window.txt_origin.extraSelections() == []
+    assert window.locator.state == "idle"
+
+
+@pytest.mark.parametrize(
+    ("succeeded", "answer", "message"),
+    [(True, "不存在", "No match found"), (False, "", "Couldn't locate")],
+)
+def test_locate_says_for_a_moment_when_it_finds_nothing(
+    app, edit_window, alignment_workers, qapp, motion_on, wait_until,
+    monkeypatch, succeeded, answer, message,
+):
+    window, _workers = edit_window
+    locator = window.locator
+    monkeypatch.setattr(locator, "NOTICE_MS", 20)
+    worker = _start_locating(app, window, alignment_workers, qapp)
+    button = window.btn_align_selection
+
+    worker.running = False
+    worker.callback(succeeded, {"text": answer}, "" if succeeded else "Connection error")
+
+    assert button.text() == message
+    assert not button.isHidden()
+    assert not button.is_busy()
+    assert locator.state == "notice"
+    assert window.txt_origin.extraSelections() == []
+    assert window.txt_result.extraSelections() == []
+
+    wait_until(button.isHidden)
+    assert locator.state == "idle"
+    effect = button.graphicsEffect()
+    assert effect.opacity() == 1
+    assert not effect.isEnabled()
+
+    # The next selection offers Locate again, in its own colours.
+    _select_text(window.txt_origin, "First", app)
+    assert button.text() == "Locate in translation"
+    assert not button.isHidden()
+
+
+def test_locate_button_stays_beside_its_selection_as_the_text_scrolls(
+    app, edit_window, alignment_workers, qapp
+):
+    window, _workers = edit_window
+    filler = " ".join(f"Sentence number {index}." for index in range(150))
+    window.show()
+    window.load_history_entry({
+        "mode": "en2zh",
+        "source": f"First sentence. Second sentence. {filler}",
+        "result": "第一句。第二句。",
+    })
+    qapp.processEvents()
+    _select_text(window.txt_origin, "Sentence number 60.", app)
+    window.txt_origin.ensureCursorVisible()
+    qapp.processEvents()
+    button = window.btn_align_selection
+    scroll_bar = window.txt_origin.verticalScrollBar()
+    assert not button.isHidden()
+    assert scroll_bar.value() + 10 <= scroll_bar.maximum()
+
+    before = button.pos()
+    scroll_bar.setValue(scroll_bar.value() + 10)
+    assert button.pos() == before - QPoint(0, 10)
+
+    # While it locates too.
+    button.click()
+    assert window.locator.state == "locating"
+    before = button.pos()
+    scroll_bar.setValue(scroll_bar.value() + 10)
+    assert button.pos() == before - QPoint(0, 10)
+
+
+def test_esc_in_history_cancels_locating_before_going_back(
+    app, edit_window, alignment_workers, qapp
+):
+    window, _workers = edit_window
+    window.translation_history = [
+        {"time": "2026-11-12 14:02:11", "mode": "en2zh",
+         "source": "First sentence. Second sentence.", "result": "第一句。第二句。"},
+    ]
+    window.show()
+    window.btn_history.click()
+    panel = window.history_panel
+    locator = window.history_locator
+    panel.show_entry(window.translation_history[0])
+    qapp.processEvents()
+    _select_text(panel.source_view, "Second", app)
+    locator.button.click()
+    worker = alignment_workers[-1]
+    assert locator.state == "locating"
+
+    QTest.keyClick(panel, Qt.Key.Key_Escape)
+
+    assert worker.stop_requested
+    assert locator.button.isHidden()
+    assert panel.pages.currentIndex() == 1
+
+    QTest.keyClick(panel, Qt.Key.Key_Escape)
+    assert panel.pages.currentIndex() == 0
+    window.hide()
 
 
 @pytest.fixture
