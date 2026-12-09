@@ -4,6 +4,13 @@
 
 What changed in each SnipDo Translate release. The app shows this list on the **About** page in Settings.
 
+## 13.4.0 — 2026-12-08
+
+- **Locate keeps going while you click around.** Clicking in the source, the translation or anywhere else while Locate is finding the matching text no longer cancels it, and neither does scrolling. What you selected stays tinted until the answer arrives, then both sides show as a pair.
+- **Cancel when you mean to.** While it locates, the button shows **Locating...** with a spinner and a cross: click it, press Esc or select other text to cancel. Esc also clears located text; in **History** it does that before stepping back to the list.
+- **Know when nothing is found.** If nothing matches, or the request fails, the button says **No match found** or **Couldn't locate** for a moment instead of just disappearing.
+- **The button stays beside your selection** as the text scrolls.
+
 ## 13.3.1 — 2026-11-23
 
 - **Bold beside Chinese punctuation shows as bold.** When a translation marked text bold right next to punctuation, as in `**注意：**请勿关闭` or `这是**“引号”**文字`, the asterisks showed and nothing turned bold. It now shows in bold in the translation, the back-translation, **History** and the input box, and the same goes for Japanese and Korean.
