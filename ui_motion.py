@@ -26,7 +26,9 @@ from PyQt6.QtCore import (
     QTimer,
     Qt,
     pyqtSignal,
+    pyqtSlot,
 )
+from PyQt6 import sip
 from PyQt6.QtGui import QColor, QGuiApplication, QPainter, QTextDocument, QTextLine
 from PyQt6.QtWidgets import (
     QAbstractScrollArea,
@@ -261,16 +263,16 @@ class FrameClock(QObject):
         if not self._listeners:
             self._go_idle()
 
-    def forget(self, listener: Callable[[float], None]) -> None:
-        """Drop a listener whose view is being destroyed; the next frame idles."""
-        self._listeners.pop(listener, None)
-
     def _go_idle(self) -> None:
         self._wanted.clear()
         self._timer.stop()
         self._watchdog.stop()
 
     def _tick(self, now: float) -> None:
+        # A view destroyed mid-motion leaves its listener behind; it goes
+        # here rather than from a lambda on destroyed, which could crash PyQt.
+        for dead in [listener for listener in self._listeners if _owner_deleted(listener)]:
+            self._listeners.pop(dead, None)
         if not self._listeners:
             self._go_idle()
             return
@@ -335,9 +337,10 @@ def frame_clock() -> FrameClock:
     return _frame_clock
 
 
-def _forget_frames(listener: Callable[[float], None]) -> None:
-    if _frame_clock is not None:
-        _frame_clock.forget(listener)
+def _owner_deleted(listener: Callable[[float], None]) -> bool:
+    """Whether listener is a method of a Qt object that has been deleted."""
+    owner = getattr(listener, "__self__", None)
+    return isinstance(owner, QObject) and sip.isdeleted(owner)
 
 
 class Tween(QObject):
@@ -363,8 +366,6 @@ class Tween(QObject):
         self._duration = 0.0
         self._running = False
         self._easing = QEasingCurve(QEasingCurve.Type.OutCubic)
-        on_frame = self._on_frame
-        self.destroyed.connect(lambda _object=None: _forget_frames(on_frame))
 
     def is_running(self) -> bool:
         return self._running
@@ -428,8 +429,6 @@ class SmoothScroller(QObject):
         self._bar.installEventFilter(self)
         self._bar.actionTriggered.connect(self._on_action)
         self._bar.sliderPressed.connect(self.stop)
-        on_frame = self._on_frame
-        self.destroyed.connect(lambda _object=None: _forget_frames(on_frame))
 
     def is_scrolling(self) -> bool:
         return self._gliding
@@ -571,6 +570,23 @@ def fade_opacity(
     animation.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
 
 
+class _FadeInEnd(QObject):
+    """Turns a faded-in widget's opacity effect off once it is opaque.
+
+    A Qt slot rather than a Python lambda: when a widget was destroyed
+    mid-fade, PyQt could still call the lambda after its animation was
+    gone, and crash.
+    """
+
+    def __init__(self, effect: QGraphicsOpacityEffect):
+        super().__init__(effect)
+        self._effect = effect
+
+    @pyqtSlot()
+    def finish(self) -> None:
+        self._effect.setEnabled(False)
+
+
 def fade_in(widget: QWidget, duration: int = FADE_DURATION_MS) -> None:
     """Let a widget that just appeared fade in instead of popping up."""
     if not (widget.isVisible() and animations_enabled()):
@@ -584,10 +600,11 @@ def fade_in(widget: QWidget, duration: int = FADE_DURATION_MS) -> None:
         return
     effect.setOpacity(0.0)
     effect.setEnabled(True)
+    end = effect.findChild(_FadeInEnd)
+    if end is None:
+        end = _FadeInEnd(effect)
     # Once opaque, the widget paints directly again instead of through the effect.
-    fade_opacity(
-        effect, 1.0, duration=duration, finished=lambda: effect.setEnabled(False)
-    )
+    fade_opacity(effect, 1.0, duration=duration, finished=end.finish)
 
 
 class TextReveal(QObject):
@@ -612,8 +629,6 @@ class TextReveal(QObject):
         # Where each new block starts, and when its first character shows.
         self._blocks: dict[int, float] = {}
         self._running = False
-        on_frame = self._on_frame
-        self.destroyed.connect(lambda _object=None: _forget_frames(on_frame))
 
     def is_revealing(self) -> bool:
         return bool(self._arrivals or self._blocks)
