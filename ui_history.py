@@ -49,6 +49,7 @@ from PyQt6.QtWidgets import (
 
 from app_i18n import tr, ui_language
 from ui_controls import use_even_text_strokes, use_modern_context_menu, use_modern_scroll_bar
+from ui_links import LinkOpener
 from ui_motion import SmoothScroller
 
 STAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -724,6 +725,7 @@ class HistoryPanel(QFrame):
             use_modern_scroll_bar(view)
             use_modern_context_menu(view)
             view.smooth_scroller = SmoothScroller(view)
+            view.link_opener = LinkOpener(view)
         layout.addLayout(body, 1)
 
         self.open_bar = _ConfirmBar()

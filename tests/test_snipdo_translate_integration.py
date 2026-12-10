@@ -19,7 +19,7 @@ from app_cli import AppRequest, PreparedRequest
 from app_paths import AppPaths
 from app_settings import AppSettings
 from api_providers import (
-    DEFAULT_API_PROVIDER,
+    GPTSAPI_API_PROVIDER,
     DEEPSEEK_API_PROVIDER,
     OPENROUTER_API_PROVIDER,
     OPENAI_COMPATIBLE_API_PROVIDER,
@@ -424,7 +424,7 @@ def test_handle_ocr_rejects_when_thread_start_fails_and_retains_source(
     assert window.ocr_thread is None
 
 
-@pytest.mark.parametrize("provider_id", [DEFAULT_API_PROVIDER, OPENROUTER_API_PROVIDER])
+@pytest.mark.parametrize("provider_id", [GPTSAPI_API_PROVIDER, OPENROUTER_API_PROVIDER])
 def test_ocr_accepts_only_after_in_memory_ownership_and_leaves_source_to_caller(
     app, monkeypatch, tmp_path: Path, provider_id
 ):

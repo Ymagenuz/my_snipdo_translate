@@ -7,10 +7,15 @@ from unicodedata import category
 from urllib.parse import urlsplit
 
 
-DEFAULT_API_PROVIDER = "gptsapi"
+GPTSAPI_API_PROVIDER = "gptsapi"
 OPENAI_COMPATIBLE_API_PROVIDER = "openai_compatible"
 DEEPSEEK_API_PROVIDER = "deepseek"
 OPENROUTER_API_PROVIDER = "openrouter"
+# A new installation starts on OpenRouter with this model and thinking off.
+# Settings saved before keep their provider and any model they set; OpenRouter
+# users who never set one follow OpenRouter's preset, the same model.
+DEFAULT_API_PROVIDER = OPENROUTER_API_PROVIDER
+DEFAULT_API_MODEL = "openai/gpt-6-luna"
 
 
 def _has_control_characters(value: str) -> bool:
@@ -81,7 +86,7 @@ class ApiProviderSpec:
 
 _PROVIDER_SPECS = (
     ApiProviderSpec(
-        provider_id=DEFAULT_API_PROVIDER,
+        provider_id=GPTSAPI_API_PROVIDER,
         display_name="GPTSAPI",
         short_name="GPTSAPI",
         base_url="https://api.gptsapi.net/v1",
@@ -106,7 +111,7 @@ _PROVIDER_SPECS = (
         display_name="OpenRouter",
         short_name="OpenRouter",
         base_url="https://openrouter.ai/api/v1",
-        model="openai/gpt-5.6-luna",
+        model="openai/gpt-6-luna",
         environment_variable="OPENROUTER_API_KEY",
         credential_target="SnipDoTranslate/OpenRouter",
         supports_vision=True,
@@ -163,6 +168,20 @@ def provider_default_config(provider_id: str) -> ApiProviderConfig:
     )
 
 
+def first_run_api_configs() -> dict[str, ApiProviderConfig]:
+    """The API configuration a new installation starts with."""
+    return {
+        DEFAULT_API_PROVIDER: ApiProviderConfig(
+            base_url=get_api_provider(DEFAULT_API_PROVIDER).base_url,
+            model=DEFAULT_API_MODEL,
+            # It reads images, so pasted pictures and snips work from the start.
+            supports_vision=True,
+            # Translating needs no reasoning, which only slows the answer.
+            disable_thinking=True,
+        ),
+    }
+
+
 def chat_completion_options(
     provider: ApiProviderSpec,
     *,
@@ -184,14 +203,17 @@ def chat_completion_options(
 __all__ = [
     "API_PROVIDERS",
     "API_PROVIDER_IDS",
+    "DEFAULT_API_MODEL",
     "DEFAULT_API_PROVIDER",
     "DEEPSEEK_API_PROVIDER",
+    "GPTSAPI_API_PROVIDER",
     "OPENAI_COMPATIBLE_API_PROVIDER",
     "OPENROUTER_API_PROVIDER",
     "ApiProviderConfig",
     "ApiProviderSpec",
     "api_provider_options",
     "chat_completion_options",
+    "first_run_api_configs",
     "get_api_provider",
     "provider_default_config",
 ]

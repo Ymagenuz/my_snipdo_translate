@@ -678,6 +678,16 @@ def wrapped_tooltip(text: str) -> str:
     return f"<table width='{TOOLTIP_WIDTH}'><tr><td>{body}</td></tr></table>"
 
 
+def show_modern_tooltip(position: QPoint, text: str, widget: QWidget, duration: int = -1) -> None:
+    """Show text as widget's tooltip at a global position, wrapped and padded."""
+    # Qt hands a tooltip that is still showing to the next widget, and
+    # the handed-over one loses its style sheet's padding; start afresh.
+    for shown in QApplication.topLevelWidgets():
+        if shown.metaObject().className() == "QTipLabel" and shown.isVisible():
+            shown.hide()
+    QToolTip.showText(position, wrapped_tooltip(text), widget, QRect(), duration)
+
+
 class _ModernToolTips(QObject):
     def eventFilter(self, watched, event):
         if event.type() != QEvent.Type.ToolTip or not isinstance(watched, QWidget):
@@ -685,14 +695,7 @@ class _ModernToolTips(QObject):
         text = watched.toolTip()
         if not text:
             return False
-        # Qt hands a tooltip that is still showing to the next widget, and
-        # the handed-over one loses its style sheet's padding; start afresh.
-        for widget in QApplication.topLevelWidgets():
-            if widget.metaObject().className() == "QTipLabel" and widget.isVisible():
-                widget.hide()
-        QToolTip.showText(
-            event.globalPos(), wrapped_tooltip(text), watched, QRect(), watched.toolTipDuration()
-        )
+        show_modern_tooltip(event.globalPos(), text, watched, watched.toolTipDuration())
         return True
 
 

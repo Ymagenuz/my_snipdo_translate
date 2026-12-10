@@ -6,13 +6,16 @@ import pytest
 
 from api_providers import (
     API_PROVIDER_IDS,
+    DEFAULT_API_MODEL,
     DEFAULT_API_PROVIDER,
+    GPTSAPI_API_PROVIDER,
     DEEPSEEK_API_PROVIDER,
     OPENAI_COMPATIBLE_API_PROVIDER,
     OPENROUTER_API_PROVIDER,
     ApiProviderConfig,
     api_provider_options,
     chat_completion_options,
+    first_run_api_configs,
     get_api_provider,
     provider_default_config,
 )
@@ -20,9 +23,9 @@ from api_providers import (
 
 def test_generic_provider_has_independent_identity_and_credentials():
     generic = get_api_provider(OPENAI_COMPATIBLE_API_PROVIDER)
-    gptsapi = get_api_provider(DEFAULT_API_PROVIDER)
+    gptsapi = get_api_provider(GPTSAPI_API_PROVIDER)
 
-    assert DEFAULT_API_PROVIDER == "gptsapi"
+    assert GPTSAPI_API_PROVIDER == "gptsapi"
     assert gptsapi.display_name == "GPTSAPI"
     assert gptsapi.base_url == "https://api.gptsapi.net/v1"
     assert gptsapi.model == "gpt-5.4-nano"
@@ -34,6 +37,35 @@ def test_generic_provider_has_independent_identity_and_credentials():
     assert generic.credential_target == "SnipDoTranslate/OpenAICompatible"
     assert generic.supports_vision is False
     assert generic in api_provider_options()
+
+
+def test_a_new_installation_starts_on_openrouter_with_gpt_6_luna():
+    configs = first_run_api_configs()
+
+    assert DEFAULT_API_PROVIDER == OPENROUTER_API_PROVIDER
+    assert DEFAULT_API_MODEL == "openai/gpt-6-luna"
+    assert configs == {
+        OPENROUTER_API_PROVIDER: ApiProviderConfig(
+            "https://openrouter.ai/api/v1", DEFAULT_API_MODEL, True, True,
+        ),
+    }
+    provider = get_api_provider(DEFAULT_API_PROVIDER, configs[DEFAULT_API_PROVIDER])
+    assert chat_completion_options(provider) == {
+        "model": DEFAULT_API_MODEL,
+        "extra_body": {"reasoning": {"effort": "none"}},
+    }
+
+
+def test_openrouter_presets_the_same_model_a_new_installation_starts_with():
+    assert get_api_provider(OPENROUTER_API_PROVIDER).model == "openai/gpt-6-luna"
+    assert get_api_provider(OPENROUTER_API_PROVIDER).model == DEFAULT_API_MODEL
+
+
+def test_first_run_configurations_are_fresh_copies():
+    first = first_run_api_configs()
+    first.clear()
+
+    assert first_run_api_configs()
 
 
 @pytest.mark.parametrize("provider_id", sorted(API_PROVIDER_IDS))
@@ -162,7 +194,7 @@ def test_configuration_requires_boolean_options(field: str, value: object):
 
 
 def test_configuration_is_immutable():
-    config = provider_default_config(DEFAULT_API_PROVIDER)
+    config = provider_default_config(GPTSAPI_API_PROVIDER)
 
     with pytest.raises(FrozenInstanceError):
         config.model = "replacement"  # type: ignore[misc]
@@ -176,4 +208,4 @@ def test_provider_lookup_rejects_unknown_provider(provider_id: object):
 
 def test_provider_lookup_rejects_non_config_override():
     with pytest.raises(ValueError, match="ApiProviderConfig"):
-        get_api_provider(DEFAULT_API_PROVIDER, {})  # type: ignore[arg-type]
+        get_api_provider(GPTSAPI_API_PROVIDER, {})  # type: ignore[arg-type]

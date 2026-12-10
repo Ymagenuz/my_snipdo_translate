@@ -34,6 +34,7 @@ from api_connection import (
 )
 from api_providers import (
     DEFAULT_API_PROVIDER,
+    GPTSAPI_API_PROVIDER,
     OPENAI_COMPATIBLE_API_PROVIDER,
     ApiProviderConfig,
     ApiProviderSpec,
@@ -141,6 +142,7 @@ from ui_controls import (
 )
 from ui_dialogs import BUTTON_STYLE, ask_text, show_warning
 from ui_history import HistoryPanel, history_time_label
+from ui_links import LinkOpener, opens_link, style_links
 import ui_motion
 from ui_motion import SmoothScroller, TextReveal, fade_in, fade_opacity
 from ui_ocr import (
@@ -187,7 +189,7 @@ from PyQt6.QtCore import (
 warnings.filterwarnings("ignore")
 
 # ================= 配置区域 =================
-MODEL_NAME = get_api_provider(DEFAULT_API_PROVIDER).model
+MODEL_NAME = DEFAULT_SETTINGS.resolved_provider().model
 REQUEST_TIMEOUT_SECONDS = 15.0
 # OpenRouter's edge closes idle connections after 120 seconds. Pooled
 # connections expire just before that, and warm-up refreshes them sooner.
@@ -228,7 +230,7 @@ class ApiRuntime:
     client: object | None
 
 
-api_runtime = ApiRuntime(get_api_provider(DEFAULT_API_PROVIDER), None)
+api_runtime = ApiRuntime(DEFAULT_SETTINGS.resolved_provider(), None)
 
 
 def record_event(event: AppEvent) -> None:
@@ -398,7 +400,8 @@ def initialize_credentials(
         resolution = resolve_api_key(
             os.getenv(provider.environment_variable, ""),
             store,
-            paths.legacy_dirs if api_provider == DEFAULT_API_PROVIDER else (),
+            # Only GPTSAPI keys were ever kept in the old key file.
+            paths.legacy_dirs if api_provider == GPTSAPI_API_PROVIDER else (),
         )
     except Exception:
         record_event(AppEvent.CREDENTIAL_UNAVAILABLE)
@@ -1765,6 +1768,7 @@ class InteractiveTextEdit(QTextEdit):
         use_modern_scroll_bar(self)
         use_modern_context_menu(self)
         self.smooth_scroller = SmoothScroller(self)
+        self.link_opener = LinkOpener(self)
         # Set by views whose text streams in.
         self.text_reveal: TextReveal | None = None
 
@@ -3681,10 +3685,13 @@ class CounterpartLocator(QObject):
             kind == QEvent.Type.MouseButtonPress
             and event.button() == Qt.MouseButton.LeftButton
         ):
+            # Ctrl+click on a link opens it and leaves the located pair.
             if watched is self.origin.viewport():
-                self.dismiss(self.result)
+                if not opens_link(self.origin, event):
+                    self.dismiss(self.result)
             elif watched is self.result.viewport():
-                self.dismiss(self.origin)
+                if not opens_link(self.result, event):
+                    self.dismiss(self.origin)
         elif (
             kind == QEvent.Type.KeyPress
             and event.key() == Qt.Key.Key_Escape
@@ -6019,6 +6026,7 @@ class TranslationWindow(QWidget):
                             f"count={formula_stats.fallback}"
                         )
                 self.apply_markdown_block_formats(widget, source_name)
+                style_links(widget.document())
             finally:
                 edit_cursor.endEditBlock()
             widget.moveCursor(QTextCursor.MoveOperation.Start)

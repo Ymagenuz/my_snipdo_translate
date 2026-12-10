@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import QCompleter, QDialog, QWidget
 
 from api_providers import (
     DEFAULT_API_PROVIDER,
+    GPTSAPI_API_PROVIDER,
     DEEPSEEK_API_PROVIDER,
     OPENAI_COMPATIBLE_API_PROVIDER,
     ApiProviderConfig,
@@ -99,9 +100,9 @@ def test_provider_drafts_survive_switches_and_persist_all_edits(dialog, tmp_path
         QTest.keyClicks(dialog.base_url_input, "https://blocked.example.test/v1")
         QTest.keyClick(dialog.base_url_input, Qt.Key.Key_Backspace)
         assert dialog.base_url_input.text() == provider.base_url
-    select_provider(dialog, DEFAULT_API_PROVIDER)
+    select_provider(dialog, GPTSAPI_API_PROVIDER)
     assert dialog.base_url_input.isReadOnly()
-    assert dialog.base_url_input.text() == get_api_provider(DEFAULT_API_PROVIDER).base_url
+    assert dialog.base_url_input.text() == get_api_provider(GPTSAPI_API_PROVIDER).base_url
     dialog.model_combo.setCurrentText("custom/gpts-model")
     dialog.vision_checkbox.setChecked(False)
     dialog.disable_thinking_checkbox.setChecked(True)
@@ -117,9 +118,9 @@ def test_provider_drafts_survive_switches_and_persist_all_edits(dialog, tmp_path
     dialog.model_combo.setCurrentText("local-vision-model")
     dialog.vision_checkbox.setChecked(True)
 
-    select_provider(dialog, DEFAULT_API_PROVIDER)
+    select_provider(dialog, GPTSAPI_API_PROVIDER)
     assert dialog.base_url_input.isReadOnly()
-    assert dialog.base_url_input.text() == get_api_provider(DEFAULT_API_PROVIDER).base_url
+    assert dialog.base_url_input.text() == get_api_provider(GPTSAPI_API_PROVIDER).base_url
     assert dialog.model_combo.currentText() == "custom/gpts-model"
     assert not dialog.vision_checkbox.isChecked()
     assert dialog.disable_thinking_checkbox.isChecked()
@@ -131,8 +132,8 @@ def test_provider_drafts_survive_switches_and_persist_all_edits(dialog, tmp_path
     assert dialog.vision_checkbox.isChecked()
     candidate = dialog.candidate_settings()
     assert candidate.api_provider == OPENAI_COMPATIBLE_API_PROVIDER
-    assert candidate.config_for(DEFAULT_API_PROVIDER) == ApiProviderConfig(
-        get_api_provider(DEFAULT_API_PROVIDER).base_url, "custom/gpts-model", False, True
+    assert candidate.config_for(GPTSAPI_API_PROVIDER) == ApiProviderConfig(
+        get_api_provider(GPTSAPI_API_PROVIDER).base_url, "custom/gpts-model", False, True
     )
     assert candidate.config_for(OPENAI_COMPATIBLE_API_PROVIDER) == ApiProviderConfig(
         "http://localhost:8080/v1", "local-vision-model", True, False
@@ -215,7 +216,7 @@ def test_fetch_reads_only_selected_providers_saved_key(app, qapp, monkeypatch):
         raise AssertionError("The previous provider's credentials must not be read")
 
     parent.credential_store = SimpleNamespace(
-        target_name=get_api_provider(DEFAULT_API_PROVIDER).credential_target,
+        target_name=get_api_provider(GPTSAPI_API_PROVIDER).credential_target,
         read=gptsapi_read,
     )
 
@@ -366,7 +367,7 @@ def test_stopping_model_loader_during_request_suppresses_results_and_closes_clie
 
     monkeypatch.setattr(app, "fetch_available_models", fetch)
 
-    loader._load(8, DEFAULT_API_PROVIDER, DEFAULT_SETTINGS.config_for(DEFAULT_API_PROVIDER), "test-key")
+    loader._load(8, GPTSAPI_API_PROVIDER, DEFAULT_SETTINGS.config_for(GPTSAPI_API_PROVIDER), "test-key")
 
     assert closed == [True]
     assert results == []
@@ -401,7 +402,7 @@ def test_model_loader_never_emits_secret_exception_details(app, qapp, monkeypatc
     loader = app.ModelListLoader()
     loader.completed.connect(lambda *args: results.append(args))
 
-    loader._load(9, DEFAULT_API_PROVIDER, DEFAULT_SETTINGS.config_for(DEFAULT_API_PROVIDER), "test-key")
+    loader._load(9, GPTSAPI_API_PROVIDER, DEFAULT_SETTINGS.config_for(GPTSAPI_API_PROVIDER), "test-key")
 
     assert len(results) == 1
     assert secret_detail not in str(results)

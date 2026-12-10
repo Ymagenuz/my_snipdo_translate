@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from api_providers import OPENROUTER_API_PROVIDER, first_run_api_configs
 from app_settings import DEFAULT_SETTINGS
 
 
@@ -388,6 +389,23 @@ def test_primary_startup_enters_event_loop_without_initial_show_or_key_prompt(la
     assert "event-loop" in launcher.events
     assert "server-stop" in launcher.events
     assert launcher.events.index("event-loop") < launcher.events.index("update-ack")
+
+
+def test_a_first_start_connects_openrouter_with_gpt_6_luna(launcher, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        launcher.app,
+        "initialize_credentials",
+        lambda _paths, provider, **options: calls.append((provider, options)) or object(),
+    )
+
+    assert launcher.app.main(["--startup"]) == 0
+
+    assert calls == [(
+        OPENROUTER_API_PROVIDER,
+        {"config": first_run_api_configs()[OPENROUTER_API_PROVIDER]},
+    )]
+    assert calls[0][1]["config"].model == "openai/gpt-6-luna"
 
 
 def test_secondary_startup_exits_without_ipc_show_or_focus_change(launcher):

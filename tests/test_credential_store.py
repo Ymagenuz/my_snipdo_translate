@@ -577,6 +577,18 @@ with api.migration_lock(sys.argv[1], 5000):
         pass
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Credential Manager only")
+@pytest.mark.parametrize("target", ["SnipDoTranslate/GPTSAPI", "SnipDoTranslate/OpenRouter"])
+def test_tests_never_reach_the_apps_real_stored_keys(target):
+    store = WindowsCredentialStore(target)
+
+    # Refused before Windows is asked, so a real key never reaches a report.
+    with pytest.raises(CredentialStoreError, match="read failed"):
+        store.read()
+    with pytest.raises(CredentialStoreError, match="delete failed"):
+        store.delete()
+
+
 def test_production_target_and_persistence_contract_are_exact():
     parameter = inspect.signature(WindowsCredentialStore).parameters["target_name"]
     assert TARGET_NAME == "SnipDoTranslate/GPTSAPI"

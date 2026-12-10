@@ -341,6 +341,7 @@ _ENGLISH = {
     "main.locate.cancel": "Cancel (Esc)",
     "main.locate.not_found": "No match found",
     "main.locate.failed": "Couldn't locate",
+    "main.link.open_hint": "Ctrl+click to open",
     "main.placeholder.dictionary": (
         "Type or paste a word, phrase or term to look up...\n"
         "Press Ctrl + Enter to look it up"
@@ -719,6 +720,7 @@ _SIMPLIFIED_CHINESE = {
     "main.locate.cancel": "取消（Esc）",
     "main.locate.not_found": "未找到对应内容",
     "main.locate.failed": "定位失败",
+    "main.link.open_hint": "按住 Ctrl 并单击可打开",
     "main.placeholder.dictionary": "在此输入或粘贴需要查词的单词、短语或术语...\n按 Ctrl + Enter 开始查词",
     "main.placeholder.translate": "在此输入或粘贴需要翻译的文本...\n按 Ctrl + Enter 开始翻译",
     "main.placeholder.result": "译文将显示在这里。",

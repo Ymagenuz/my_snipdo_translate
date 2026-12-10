@@ -33,7 +33,7 @@ from PyQt6.QtWidgets import (
 
 from app_paths import AppPaths
 from api_providers import (
-    DEFAULT_API_PROVIDER,
+    GPTSAPI_API_PROVIDER,
     DEEPSEEK_API_PROVIDER,
     OPENROUTER_API_PROVIDER,
     OPENAI_COMPATIBLE_API_PROVIDER,
@@ -49,8 +49,13 @@ from app_settings import (
 )
 from app_i18n import set_ui_language
 import ui_controls
+import ui_links
 from ui_controls import ModernScrollBar, suit_text_to_screen
+from ui_rich_text import LINK_COLOR
 from window_placement import WindowPlacement, fresh_place, save_window_placement_atomic
+
+# Settings saved while GPTSAPI was selected, with no models of their own.
+GPTSAPI_SETTINGS = replace(DEFAULT_SETTINGS, api_provider=GPTSAPI_API_PROVIDER, api_configs={})
 
 
 @pytest.fixture(scope="module")
@@ -416,7 +421,7 @@ def test_settings_dialog_lists_api_providers_and_returns_stable_id(
     app, qapp, provider_id
 ):
     dialog = app.SettingsDialog(
-        DEFAULT_SETTINGS,
+        GPTSAPI_SETTINGS,
         api_key_configured=False,
         environment_key_active=False,
     )
@@ -426,12 +431,12 @@ def test_settings_dialog_lists_api_providers_and_returns_stable_id(
             for index in range(dialog.api_provider_combo.count())
         ]
         assert provider_ids == [
-            DEFAULT_API_PROVIDER,
+            GPTSAPI_API_PROVIDER,
             DEEPSEEK_API_PROVIDER,
             OPENROUTER_API_PROVIDER,
             OPENAI_COMPATIBLE_API_PROVIDER,
         ]
-        assert dialog.selected_api_provider() == DEFAULT_API_PROVIDER
+        assert dialog.selected_api_provider() == GPTSAPI_API_PROVIDER
 
         provider_index = dialog.api_provider_combo.findData(provider_id)
         dialog.api_provider_combo.setCurrentIndex(provider_index)
@@ -464,7 +469,7 @@ def test_settings_dialog_lists_api_providers_and_returns_stable_id(
         (
             OPENROUTER_API_PROVIDER,
             "https://openrouter.ai/api/v1",
-            {"model": "openai/gpt-5.6-luna"},
+            {"model": "openai/gpt-6-luna"},
         ),
     ],
 )
@@ -526,8 +531,8 @@ def test_create_api_client_uses_selected_provider_endpoint(
 @pytest.mark.parametrize(
     ("provider_id", "model"),
     [
-        (DEFAULT_API_PROVIDER, "gpt-5.4-nano"),
-        (OPENROUTER_API_PROVIDER, "openai/gpt-5.6-luna"),
+        (GPTSAPI_API_PROVIDER, "gpt-5.4-nano"),
+        (OPENROUTER_API_PROVIDER, "openai/gpt-6-luna"),
     ],
 )
 def test_streaming_options_request_sse_without_redundant_reasoning(
@@ -605,7 +610,7 @@ def test_created_client_warms_its_connection_without_credentials(app, monkeypatc
     assert requests[0].content == b""
 
 
-@pytest.mark.parametrize("provider_id", [DEFAULT_API_PROVIDER, OPENROUTER_API_PROVIDER])
+@pytest.mark.parametrize("provider_id", [GPTSAPI_API_PROVIDER, OPENROUTER_API_PROVIDER])
 def test_streaming_options_reach_the_wire_as_mobile_compatible_sse(app, provider_id):
     captured = {}
     provider = get_api_provider(provider_id)
@@ -715,7 +720,25 @@ def test_initialize_provider_credentials_uses_separate_sources(
     assert get_api_provider(provider_id).credential_target == credential_target
 
 
-@pytest.mark.parametrize("provider_id", [DEFAULT_API_PROVIDER, OPENROUTER_API_PROVIDER])
+def test_only_gptsapi_looks_for_the_old_key_file(app, monkeypatch, tmp_path: Path):
+    legacy = []
+    monkeypatch.setattr(app, "create_credential_store", lambda _provider: object())
+
+    def fake_resolve(_environment_key, _store, legacy_dirs):
+        legacy.append(legacy_dirs)
+        return SimpleNamespace(key="", source="none", persisted=False, migrated=False)
+
+    monkeypatch.setattr(app, "resolve_api_key", fake_resolve)
+    monkeypatch.setattr(app, "record_event", lambda _event: None)
+    paths = _app_paths(tmp_path)
+
+    app.initialize_credentials(paths, GPTSAPI_API_PROVIDER)
+    app.initialize_credentials(paths, OPENROUTER_API_PROVIDER)
+
+    assert legacy == [paths.legacy_dirs, ()]
+
+
+@pytest.mark.parametrize("provider_id", [GPTSAPI_API_PROVIDER, OPENROUTER_API_PROVIDER])
 def test_translation_thread_keeps_creation_time_api_runtime(
     app,
     qapp,
@@ -1943,6 +1966,70 @@ def test_click_in_either_text_clears_the_located_highlight(
     assert window.btn_align_selection.isHidden()
 
 
+def _point_in(view, text, app):
+    start = view.toPlainText().index(text)
+    cursor = app.QTextCursor(view.document())
+    cursor.setPosition(start + len(text) // 2)
+    return view.cursorRect(cursor).center()
+
+
+def test_links_in_a_translation_show_as_links(app, edit_window, qapp):
+    window, _workers = edit_window
+
+    window.render_markdown_text(
+        window.txt_result, "See [the docs](https://example.com/docs) here.", "result"
+    )
+
+    block = window.txt_result.document().begin()
+    iterator = block.begin()
+    formats = {}
+    while not iterator.atEnd():
+        fragment = iterator.fragment()
+        formats[fragment.text()] = fragment.charFormat()
+        iterator += 1
+    assert formats["the docs"].anchorHref() == "https://example.com/docs"
+    assert formats["the docs"].foreground().color().name() == LINK_COLOR.lower()
+    assert formats["the docs"].fontUnderline()
+    assert formats["See "].foreground().color().name() == "#2c3e50"
+
+
+@pytest.mark.parametrize("view_name", ["txt_result", "txt_back_translation", "txt_origin"])
+def test_every_text_box_opens_links_with_ctrl_click(app, edit_window, view_name):
+    window, _workers = edit_window
+
+    assert isinstance(getattr(window, view_name).link_opener, ui_links.LinkOpener)
+    assert isinstance(window.history_panel.source_view.link_opener, ui_links.LinkOpener)
+    assert isinstance(window.history_panel.result_view.link_opener, ui_links.LinkOpener)
+
+
+def test_ctrl_click_on_a_link_opens_it_and_keeps_the_located_pair(
+    app, edit_window, alignment_workers, qapp, monkeypatch
+):
+    window, _workers = edit_window
+    opened = []
+    monkeypatch.setattr(
+        ui_links,
+        "QDesktopServices",
+        SimpleNamespace(openUrl=lambda url: opened.append(url.toString()) or True),
+    )
+    _locate_history_counterpart(
+        app, window, alignment_workers, qapp, "First line. [第二句](https://example.com/2) end."
+    )
+
+    QTest.mouseClick(
+        window.txt_result.viewport(),
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.ControlModifier,
+        _point_in(window.txt_result, "第二句", app),
+    )
+
+    assert opened == ["https://example.com/2"]
+    assert [
+        item.cursor.selectedText() for item in window.txt_result.extraSelections()
+    ] == ["第二句"]
+    assert window.txt_origin.extraSelections()
+
+
 def test_scrolling_keeps_the_located_highlight(
     app, edit_window, alignment_workers, qapp
 ):
@@ -2477,7 +2564,7 @@ def test_back_translation_prompt_sees_only_the_translation(app, qapp):
     assert "忠实直译" in prompt
 
 
-@pytest.mark.parametrize("provider_id", [DEFAULT_API_PROVIDER, OPENROUTER_API_PROVIDER])
+@pytest.mark.parametrize("provider_id", [GPTSAPI_API_PROVIDER, OPENROUTER_API_PROVIDER])
 def test_translation_thread_streams_markdown_over_explicit_sse(
     app,
     qapp,
@@ -2596,7 +2683,7 @@ def test_latex_streaming_restores_formula_before_emitting(app, qapp):
     api_client = SimpleNamespace(
         chat=SimpleNamespace(completions=CompletionsStub())
     )
-    app.activate_api_runtime(DEFAULT_API_PROVIDER, api_client)
+    app.activate_api_runtime(GPTSAPI_API_PROVIDER, api_client)
     thread = app.TranslationThread(source, "auto")
     chunks = []
     outcomes = []
@@ -2669,7 +2756,7 @@ def test_cancelled_translation_thread_never_calls_api(app, qapp):
     api_client = SimpleNamespace(
         chat=SimpleNamespace(completions=CompletionsStub())
     )
-    app.activate_api_runtime(DEFAULT_API_PROVIDER, api_client)
+    app.activate_api_runtime(GPTSAPI_API_PROVIDER, api_client)
     thread = app.TranslationThread("cancel before run")
     thread.request_stop()
 
@@ -3330,15 +3417,15 @@ def test_changing_model_reuses_client_and_updates_worker_snapshot(
     app, monkeypatch, tmp_path, qapp,
 ):
     old_client = object()
-    app.activate_api_runtime(DEFAULT_API_PROVIDER, old_client)
+    app.activate_api_runtime(GPTSAPI_API_PROVIDER, old_client)
     old_worker = app.TranslationThread("Existing request")
     config = ApiProviderConfig(
-        get_api_provider(DEFAULT_API_PROVIDER).base_url,
+        get_api_provider(GPTSAPI_API_PROVIDER).base_url,
         "my-selected-model", False, True,
     )
-    candidate = replace(DEFAULT_SETTINGS, api_configs={DEFAULT_API_PROVIDER: config})
+    candidate = replace(GPTSAPI_SETTINGS, api_configs={GPTSAPI_API_PROVIDER: config})
     window, _ = _settings_window_stub(
-        tmp_path / "settings.json", DEFAULT_SETTINGS, _ShortcutManagerStub(),
+        tmp_path / "settings.json", GPTSAPI_SETTINGS, _ShortcutManagerStub(),
     )
     monkeypatch.setattr(app, "create_credential_store", lambda _provider: None)
     monkeypatch.setattr(app, "create_api_client", lambda *_a, **_kw: pytest.fail("model changes do not need a new client"))
@@ -3347,7 +3434,7 @@ def test_changing_model_reuses_client_and_updates_worker_snapshot(
 
     new_worker = app.TranslationThread("Next request")
     assert app.client is old_client
-    assert old_worker.runtime.provider.model == get_api_provider(DEFAULT_API_PROVIDER).model
+    assert old_worker.runtime.provider.model == get_api_provider(GPTSAPI_API_PROVIDER).model
     assert new_worker.runtime.provider == candidate.resolved_provider()
     assert app.api_provider_for_window(window).supports_vision is False
     assert load_settings(window.settings_path) == candidate
@@ -3357,12 +3444,12 @@ def test_changing_endpoint_rebuilds_client_with_saved_config(
     app, monkeypatch, tmp_path,
 ):
     old_client, new_client = object(), object()
-    app.activate_api_runtime(DEFAULT_API_PROVIDER, old_client)
+    app.activate_api_runtime(GPTSAPI_API_PROVIDER, old_client)
     config = ApiProviderConfig("https://other.example/v1", "other-model", True)
-    candidate = replace(DEFAULT_SETTINGS, api_configs={DEFAULT_API_PROVIDER: config})
+    candidate = replace(GPTSAPI_SETTINGS, api_configs={GPTSAPI_API_PROVIDER: config})
     store = SimpleNamespace(target_name="SnipDoTranslate/GPTSAPI", read=lambda: "stored-key")
     window, _ = _settings_window_stub(
-        tmp_path / "settings.json", DEFAULT_SETTINGS, _ShortcutManagerStub(),
+        tmp_path / "settings.json", GPTSAPI_SETTINGS, _ShortcutManagerStub(),
         credential_store=store,
     )
     calls = []
@@ -3370,7 +3457,7 @@ def test_changing_endpoint_rebuilds_client_with_saved_config(
 
     assert app.TranslationWindow.apply_settings(window, candidate)
 
-    assert calls == [(("stored-key", DEFAULT_API_PROVIDER), {"config": config})]
+    assert calls == [(("stored-key", GPTSAPI_API_PROVIDER), {"config": config})]
     assert app.api_runtime == app.ApiRuntime(candidate.resolved_provider(), new_client)
     assert load_settings(window.settings_path).resolved_provider().base_url == config.base_url
 
@@ -3515,18 +3602,15 @@ def test_switching_provider_uses_only_the_target_provider_credential(
             return stored_key
 
     target_store = SelectedStoreStub()
-    candidate = AppSettings(
-        shortcut=mouse_shortcut("xbutton1"),
-        api_provider=provider_id,
-    )
+    candidate = replace(GPTSAPI_SETTINGS, api_provider=provider_id)
     manager = _ShortcutManagerStub()
     window, _refreshes = _settings_window_stub(
         tmp_path / "settings.json",
-        DEFAULT_SETTINGS,
+        GPTSAPI_SETTINGS,
         manager,
         credential_store=object(),
     )
-    app.activate_api_runtime(DEFAULT_API_PROVIDER, old_client)
+    app.activate_api_runtime(GPTSAPI_API_PROVIDER, old_client)
     monkeypatch.setenv("GPTSAPI_API_KEY", "wrong-default-provider-key")
     monkeypatch.setattr(
         app,
@@ -3640,10 +3724,7 @@ def test_apply_settings_replaces_client_only_after_credential_write_succeeds(
 ):
     old_client = object()
     candidate_client = object()
-    candidate = AppSettings(
-        enabled=True,
-        shortcut=mouse_shortcut("xbutton2"),
-    )
+    candidate = replace(GPTSAPI_SETTINGS, shortcut=mouse_shortcut("xbutton2"))
     observed_clients = []
     stored_keys = []
     warnings = []
@@ -3660,7 +3741,7 @@ def test_apply_settings_replaces_client_only_after_credential_write_succeeds(
     manager = _ShortcutManagerStub()
     window, _refreshes = _settings_window_stub(
         tmp_path / "settings.json",
-        DEFAULT_SETTINGS,
+        GPTSAPI_SETTINGS,
         manager,
         credential_store=CredentialStoreStub(),
     )
@@ -3668,9 +3749,9 @@ def test_apply_settings_replaces_client_only_after_credential_write_succeeds(
     monkeypatch.setattr(
         app,
         "create_api_client",
-        lambda key, provider=DEFAULT_API_PROVIDER: (
+        lambda key, provider=GPTSAPI_API_PROVIDER: (
             candidate_client
-            if key == "new-test-key" and provider == DEFAULT_API_PROVIDER
+            if key == "new-test-key" and provider == GPTSAPI_API_PROVIDER
             else None
         ),
     )
@@ -3954,7 +4035,7 @@ def _run_translation_thread(app, stream):
             completions=SimpleNamespace(create=lambda **_kwargs: stream)
         )
     )
-    app.activate_api_runtime(DEFAULT_API_PROVIDER, api_client)
+    app.activate_api_runtime(GPTSAPI_API_PROVIDER, api_client)
     thread = app.TranslationThread("A sentence to translate.", "auto")
     chunks = []
     outcomes = []

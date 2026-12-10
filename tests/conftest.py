@@ -25,6 +25,40 @@ def english_ui():
 
 
 @pytest.fixture(autouse=True)
+def no_real_app_credentials(monkeypatch):
+    """Tests never read, write or delete the app's own stored API keys.
+
+    A test whose stubs miss a provider would otherwise reach Windows
+    Credential Manager, and its failure could print a real key. Tests of
+    the store itself use random UUID targets and are unaffected.
+    """
+    import credential_store
+
+    native = credential_store._WindowsCredentialApi
+    real_read, real_write, real_delete = native.read, native.write, native.delete
+
+    def refuse(target_name):
+        if str(target_name or "").startswith("SnipDoTranslate/"):
+            raise AssertionError("tests must not touch the app's real stored API keys")
+
+    def read(self, target_name):
+        refuse(target_name)
+        return real_read(self, target_name)
+
+    def write(self, credential):
+        refuse(credential.TargetName)
+        return real_write(self, credential)
+
+    def delete(self, target_name):
+        refuse(target_name)
+        return real_delete(self, target_name)
+
+    monkeypatch.setattr(native, "read", read)
+    monkeypatch.setattr(native, "write", write)
+    monkeypatch.setattr(native, "delete", delete)
+
+
+@pytest.fixture(autouse=True)
 def motion_off(monkeypatch):
     """Views jump and fades finish at once, whatever Windows is set to.
 

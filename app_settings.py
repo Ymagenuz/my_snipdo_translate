@@ -12,8 +12,10 @@ from typing import Any
 from api_providers import (
     API_PROVIDER_IDS,
     DEFAULT_API_PROVIDER,
+    GPTSAPI_API_PROVIDER,
     ApiProviderConfig,
     ApiProviderSpec,
+    first_run_api_configs,
     get_api_provider,
     provider_default_config,
 )
@@ -194,7 +196,10 @@ class AppSettings:
         default_factory=lambda: DEFAULT_SHOW_WINDOW_SHORTCUT
     )
     api_provider: str = DEFAULT_API_PROVIDER
-    api_configs: Mapping[str, ApiProviderConfig] = field(default_factory=dict)
+    # A new installation's model; files saved before carry their own.
+    api_configs: Mapping[str, ApiProviderConfig] = field(
+        default_factory=first_run_api_configs
+    )
     back_translation: bool = False
     completion_notifications: bool = True
     ui_language: str = DEFAULT_UI_LANGUAGE
@@ -308,7 +313,8 @@ def _decode_settings(value: object) -> AppSettings:
         raise SettingsDataError("settings root must be an object")
     fields = frozenset(value)
     if fields == _LEGACY_ROOT_FIELDS:
-        api_provider = DEFAULT_API_PROVIDER
+        # Written when GPTSAPI was the only provider.
+        api_provider = GPTSAPI_API_PROVIDER
         show_window_shortcut = DEFAULT_SHOW_WINDOW_SHORTCUT
     elif fields == _PROVIDER_ROOT_FIELDS:
         api_provider = value["api_provider"]
