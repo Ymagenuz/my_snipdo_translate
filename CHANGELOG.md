@@ -4,6 +4,12 @@
 
 What changed in each SnipDo Translate release. The app shows this list on the **About** page in Settings.
 
+## 13.5.0 — 2026-12-10
+
+- **Links look like links.** Links in the translation, the back-translation and **History** used to look just like the text around them. They're now blue and underlined everywhere, as in the input box, and hovering one shows where it goes.
+- **Ctrl+click opens a link.** Hold Ctrl and the pointer turns into a hand; Ctrl+click opens the link in your browser or mail app. A plain click still places the cursor or selects text, and Ctrl+clicking a link doesn't clear located text. Only web and email links open, so a link to a file or program never runs anything.
+- **GPT-6 Luna on OpenRouter.** New installations start on OpenRouter with GPT-6 Luna (`openai/gpt-6-luna`), with image reading on and thinking off. If you use OpenRouter without having set a model of your own, you move from GPT-5.6 Luna to the newer GPT-6 Luna, which costs less than half as much; a model you chose yourself is kept.
+
 ## 13.4.0 — 2026-12-08
 
 - **Locate keeps going while you click around.** Clicking in the source, the translation or anywhere else while Locate is finding the matching text no longer cancels it, and neither does scrolling. What you selected stays tinted until the answer arrives, then both sides show as a pair.
