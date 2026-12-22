@@ -4,6 +4,13 @@
 
 What changed in each SnipDo Translate release. The app shows this list on the **About** page in Settings.
 
+## 13.6.1 — 2026-12-22
+
+- **Tables no longer make the text flicker.** While a translation with a table was still arriving, words in its first lines vanished and faded back in. They now stay as they are, in the back-translation too.
+- **See on the scroll bar that more is coming.** Once a translation that's still arriving is longer than its box, a teal light runs down the scroll bar and back up, in step with the line under the heading. It fades out when the translation finishes or you stop it. With **Animation effects** off in Windows, the scroll bar's handle turns teal and stays still instead.
+- **Tables arrive row by row.** A table used to start as an empty grid whose columns kept moving. Now each row appears once it's complete, borders included.
+- **Lines no longer wrap anew when the scroll bar appears.** Its space is kept free from the start, so the text stays where it is as the translation outgrows its box.
+
 ## 13.6.0 — 2026-12-22
 
 - **See that a translation is still running.** A thin teal line sweeps to and fro under the translation's heading until the translation is complete, so with a long text you can tell more is coming however far you've scrolled. It fades out when the translation finishes or you stop it. With **Animation effects** off in Windows, it's a still line across the full width.
