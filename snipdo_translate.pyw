@@ -159,6 +159,7 @@ from ui_rich_text import (
     MarkdownEditing,
     is_markdown_structured_text,
     set_view_markdown,
+    without_open_table_row,
     without_open_underline,
 )
 from window_placement import (
@@ -4151,6 +4152,7 @@ class TranslationWindow(QWidget):
         self.live_render_timer.setSingleShot(True)
         self.live_render_timer.timeout.connect(self.on_live_render_timer)
         self._live_render_due = 0.0
+        self._result_is_preview = False
         self.back_thread = None
         self.back_translation_text = ""
         self.back_translation_language_code = None
@@ -5474,6 +5476,11 @@ class TranslationWindow(QWidget):
                 selection-color: #303133;
             }
         """)
+        # Room for the scroll bar from the start: were it to take its width
+        # once the text fills the box, every line would wrap anew.
+        self.txt_result.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOn
+        )
         self.result_busy = BusyPlaceholder(self.txt_result)
         # It sits on the card's white.
         self.txt_result.text_reveal = TextReveal(self.txt_result, "#FFFFFF")
@@ -5543,6 +5550,9 @@ class TranslationWindow(QWidget):
         self.txt_back_translation = InteractiveTextEdit()
         self.txt_back_translation.setReadOnly(True)
         self.txt_back_translation.setMaximumHeight(150)
+        self.txt_back_translation.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOn
+        )
         back_font = QFont(self.origin_font)
         back_font.setPixelSize(13)
         self.txt_back_translation.setFont(back_font)
@@ -5797,6 +5807,7 @@ class TranslationWindow(QWidget):
         self.result_opacity_effect.setEnabled(False)
         self.live_render_timer.stop()
         self._live_render_due = 0.0
+        self._result_is_preview = False
         self.txt_result.clear()
         # Rendering a translation sets the box's font to the text's 15 px,
         # and a move between screens can hand that on to the viewport,
@@ -5977,8 +5988,12 @@ class TranslationWindow(QWidget):
         preview: bool = False,
     ) -> bool:
         """Render Markdown; a preview, of text still streaming in, shows
-        formulas as source instead of images."""
-        markdown_text = (markdown_text or "").strip()
+        formulas as source instead of images and leaves out a table row
+        until it is complete."""
+        markdown_text = markdown_text or ""
+        if preview:
+            markdown_text = without_open_table_row(markdown_text)
+        markdown_text = markdown_text.strip()
         if preview:
             markdown_text = without_open_underline(markdown_text)
         if not markdown_text:
@@ -7732,8 +7747,6 @@ class TranslationWindow(QWidget):
 
     def append_translation_chunk(self, chunk):
         self.full_translation += chunk
-        if self.result_busy.is_active():
-            self.result_busy.stop()
         if self.live_render_timer.isActive():
             return
         delay = self._live_render_due - time.monotonic()
@@ -7748,8 +7761,11 @@ class TranslationWindow(QWidget):
             self.render_live_translation()
 
     def flush_live_translation(self):
-        if self.live_render_timer.isActive():
-            self.render_live_translation()
+        """Show all that has arrived; once the translation has ended,
+        that includes what the preview held back."""
+        if self.live_render_timer.isActive() or self._result_is_preview:
+            self.live_render_timer.stop()
+            self.render_result_in_place(preview=self.trans_thread is not None)
 
     def render_result_in_place(self, *, preview: bool) -> None:
         """Re-render the response without moving the reader's scroll position."""
@@ -7757,6 +7773,9 @@ class TranslationWindow(QWidget):
             self.render_markdown_text(
                 self.txt_result, self.full_translation, "result", preview=preview,
             )
+        self._result_is_preview = preview
+        if self.result_busy.is_active() and not self.txt_result.document().isEmpty():
+            self.result_busy.stop()
         if self.txt_result.text_reveal is not None:
             self.txt_result.text_reveal.note_text()
 
@@ -7810,17 +7829,20 @@ class TranslationWindow(QWidget):
     def refresh_stop_button(self):
         """Stop shows beside the heading while a translation runs or an image is read.
 
-        A line sweeps under the heading as well while a translation runs.
+        While a translation runs, a line sweeps under the heading as well, and
+        once the text runs past its box, a light does along the scroll bar.
         """
         if not hasattr(self, "btn_stop"):
             return
         reading = getattr(self, "ocr_thread", None) is not None
-        self.btn_stop.setVisible(self.trans_thread is not None or reading)
-        self.result_line.set_busy(self.trans_thread is not None)
+        translating = self.trans_thread is not None
+        self.btn_stop.setVisible(translating or reading)
+        self.result_line.set_busy(translating)
+        self.txt_result.verticalScrollBar().set_busy(translating)
         self.btn_stop.setToolTip(tr("main.stop.ocr_tooltip" if reading else "main.stop.tooltip"))
         self.btn_translate.setVisible(self.source_mode == "manual")
         if hasattr(self, "history_panel"):
-            self.history_panel.set_translating(self.trans_thread is not None)
+            self.history_panel.set_translating(translating)
 
     def on_stop_clicked(self):
         if self.ocr_thread is not None:

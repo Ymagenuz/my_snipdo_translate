@@ -12,6 +12,7 @@ from ui_rich_text import (
     MarkdownEditing,
     quote_level,
     shows_as_markdown,
+    without_open_table_row,
     without_open_underline,
 )
 
@@ -807,3 +808,28 @@ def test_typing_a_mark_after_a_shown_quote_mark_starts_a_list(editor, qapp):
 )
 def test_a_line_that_may_not_be_an_underline_waits(streamed, shown):
     assert without_open_underline(streamed) == shown
+
+
+_ROWS = "| a | b |\n| - | - |\n| c | d |"
+
+
+@pytest.mark.parametrize(
+    ("streamed", "shown"),
+    [
+        # Nothing shows before the first row under the heading is complete.
+        ("Text\n\n| a |", "Text\n"),
+        ("Text\n\n| a | b |\n| - ", "Text\n"),
+        ("Text\n\n" + _ROWS, "Text\n"),
+        ("Text\n\n" + _ROWS + "\n", "Text\n\n" + _ROWS),
+        # From then on, whole rows only.
+        (_ROWS + "\n| e", _ROWS),
+        (_ROWS + "\n| e | f |\n|", _ROWS + "\n| e | f |"),
+        ("> " + _ROWS.replace("\n", "\n> ") + "\n> | e", "> " + _ROWS.replace("\n", "\n> ")),
+        # Other text shows as it arrives.
+        (_ROWS + "\n\nMore te", _ROWS + "\n\nMore te"),
+        ("Either a | b", "Either a | b"),
+        ("", ""),
+    ],
+)
+def test_a_table_row_waits_until_it_is_complete(streamed, shown):
+    assert without_open_table_row(streamed) == shown

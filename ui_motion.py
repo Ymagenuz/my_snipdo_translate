@@ -29,7 +29,15 @@ from PyQt6.QtCore import (
     pyqtSlot,
 )
 from PyQt6 import sip
-from PyQt6.QtGui import QColor, QGuiApplication, QPainter, QTextDocument, QTextLine
+from PyQt6.QtGui import (
+    QColor,
+    QGuiApplication,
+    QPainter,
+    QTextBlock,
+    QTextCursor,
+    QTextDocument,
+    QTextLine,
+)
 from PyQt6.QtWidgets import (
     QAbstractScrollArea,
     QAbstractSlider,
@@ -610,7 +618,7 @@ def fade_in(widget: QWidget, duration: int = FADE_DURATION_MS) -> None:
 class TextReveal(QObject):
     """Fades text into a view as it streams in.
 
-    Each new paragraph or list item fades in as a whole, and its characters
+    Each new paragraph, list item or table row fades in as a whole, and its characters
     follow one after another in reading order, after any still to come from
     the call before. The text itself is left alone: veils in the view's
     background colour cover what just arrived and thin out, so headings,
@@ -676,9 +684,13 @@ class TextReveal(QObject):
         while block.isValid():
             # In step with its first character, so a list's bullet shows
             # with its text rather than ahead of it.
-            self._blocks.setdefault(
-                block.position(), begin + (block.position() - first) * step
-            )
+            position = block.position()
+            at = begin + (position - first) * step
+            if QTextCursor(block).currentTable() is None:
+                self._blocks.setdefault(position, at)
+            else:
+                # Until now this was the empty line below the table.
+                self._blocks[position] = at
             block = block.next()
         if not self._running:
             self._running = True
@@ -693,12 +705,11 @@ class TextReveal(QObject):
         offset = QPointF(-view.horizontalScrollBar().value(), -view.verticalScrollBar().value())
         visible = QRectF(view.viewport().rect())
         painter = QPainter(view.viewport())
-        layout = document.documentLayout()
         for position, at in self._blocks.items():
             progress = (now - at) * 1000 / REVEAL_BLOCK_MS
             block = document.findBlock(position)
             if progress < 1 and block.isValid():
-                rect = layout.blockBoundingRect(block).translated(offset)
+                rect = _block_rect(document, block).translated(offset)
                 if rect.intersects(visible):
                     self._veil(painter, rect, progress)
         for first, end, at, step in self._arrivals:
@@ -739,6 +750,30 @@ class TextReveal(QObject):
             frame_clock().unsubscribe(self._on_frame)
 
 
+def _block_rect(document: QTextDocument, block: QTextBlock) -> QRectF:
+    """Where a block sits; for a table row's first cell, the row and its borders."""
+    layout = document.documentLayout()
+    rect = layout.blockBoundingRect(block)
+    table = QTextCursor(block).currentTable()
+    if table is None:
+        return rect
+    cell = table.cellAt(block.position())
+    if cell.column():
+        return rect
+    padding = table.format().cellPadding()
+    edge = padding + table.format().border() + 1
+    # The line above a later row was there before it, so that one stays.
+    top = rect.top() - (padding if cell.row() else edge)
+    # Qt measures from the first cell's text, so this ends just past the table.
+    frame = layout.frameBoundingRect(table)
+    bottom = frame.bottom()
+    if cell.row() + 1 < table.rows():
+        below = table.cellAt(cell.row() + 1, 0).firstCursorPosition().block()
+        bottom = layout.blockBoundingRect(below).top() - padding
+    left = rect.left() - edge
+    return QRectF(left, top, frame.right() - left, bottom - top)
+
+
 def _character_rect(document: QTextDocument, index: int) -> QRectF | None:
     """Where character index sits in the document, or None for a line break."""
     block = document.findBlock(index)
@@ -751,7 +786,8 @@ def _character_rect(document: QTextDocument, index: int) -> QRectF | None:
         return None
     left = line.cursorToX(offset, QTextLine.Edge.Leading)[0]
     right = line.cursorToX(offset, QTextLine.Edge.Trailing)[0]
-    origin = layout.position()
+    # layout.position() counts from the cell, not the page, inside a table.
+    origin = document.documentLayout().blockBoundingRect(block).topLeft()
     return QRectF(
         origin.x() + min(left, right),
         origin.y() + line.y(),

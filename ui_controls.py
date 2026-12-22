@@ -199,13 +199,99 @@ def _mix(start: QColor, end: QColor, amount: float) -> QColor:
     )
 
 
-class ModernScrollBar(QScrollBar):
+class _Sweeping:
+    """Gives a widget a light that runs to and fro while work is under way.
+
+    It fades in when the work starts, and moves on while it fades out. With
+    Windows' animation effects off it holds still over the whole length
+    instead. Lights started together move in step.
+    """
+
+    BUSY_COLOR = QColor("#3DB8AB")
+    # From one end to the other.
+    SWEEP_MS = 1800
+    FADE_IN_MS = 200
+    # Slower, so the eye catches that the work is complete.
+    FADE_OUT_MS = 400
+
+    def _set_up_sweep(self) -> None:
+        self._busy = False
+        self._sweeping = False
+        self._started_at = 0.0
+        # How far along the light is, from 0 at the start to 1 at the end.
+        self._place = 0.0
+        self._strength = Tween(self, self._on_strength)
+
+    def is_busy(self) -> bool:
+        return self._busy
+
+    def is_sweeping(self) -> bool:
+        return self._sweeping
+
+    def set_busy(self, busy: bool) -> None:
+        if busy == self._busy:
+            return
+        self._busy = busy
+        self._strength.to(
+            1.0 if busy else 0.0, self.FADE_IN_MS if busy else self.FADE_OUT_MS
+        )
+        self._sweep_if_shown()
+
+    def _light_span(self, whole: float, share: float) -> tuple[float, float]:
+        """Where the light starts along a length, and how much of it it takes."""
+        if not self._sweeping:
+            return 0.0, whole
+        length = whole * share
+        return (whole - length) * self._place, length
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sweep_if_shown()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        # A minimised window's widgets still count as visible.
+        self._stop_sweeping()
+
+    def _on_strength(self, value: float) -> None:
+        if not value and not self._busy:
+            # It kept moving while it faded out.
+            self._stop_sweeping()
+        self.update()
+
+    def _sweep_if_shown(self) -> None:
+        if (
+            (self._busy or self._strength.value)
+            and not self._sweeping
+            and self.isVisible()
+            and ui_motion.animations_enabled()
+        ):
+            self._sweeping = True
+            self._place = 0.0
+            self._started_at = time.perf_counter()
+            ui_motion.frame_clock().subscribe(self._on_frame, self)
+
+    def _stop_sweeping(self) -> None:
+        if self._sweeping:
+            self._sweeping = False
+            ui_motion.frame_clock().unsubscribe(self._on_frame)
+
+    def _on_frame(self, now: float) -> None:
+        sweeps = max(0.0, now - self._started_at) * 1000 / self.SWEEP_MS
+        # Slows into each end and turns back.
+        self._place = (1 - math.cos(math.pi * sweeps)) / 2
+        self.update()
+
+
+class ModernScrollBar(_Sweeping, QScrollBar):
     """A slim vertical scroll bar that widens smoothly under the pointer.
 
     At rest the handle is a thin rounded line. While the pointer is over the
     bar, or the handle is dragged, it eases wider and darker over a faint
     track, then settles back a moment after the pointer leaves, as Windows 11
     scroll bars do. The bar itself keeps one width, so text never re-wraps.
+    While its view is still being filled, set_busy() runs a light down the
+    handle and back up.
     """
 
     REST_THICKNESS = 4.0
@@ -220,10 +306,13 @@ class ModernScrollBar(QScrollBar):
     HOVER_COLOR = QColor("#A8ABB2")
     PRESSED_COLOR = QColor("#909399")
     TRACK_COLOR = QColor("#F0F2F5")
+    # The light's length, as a share of the handle's.
+    LIGHT_LENGTH = 0.4
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(Qt.Orientation.Vertical, parent)
         self.setStyleSheet(SCROLL_BAR_STYLE)
+        self._set_up_sweep()
         self._expansion = Tween(self, lambda _value: self.update())
         self._collapse_timer = QTimer(self)
         self._collapse_timer.setSingleShot(True)
@@ -258,6 +347,8 @@ class ModernScrollBar(QScrollBar):
             self._expansion.to(0.0, self.COLLAPSE_MS)
 
     def paintEvent(self, event):
+        if self.minimum() == self.maximum():
+            return  # Kept in place for its width, with nothing to scroll.
         option = QStyleOptionSlider()
         self.initStyleOption(option)
         style = self.style()
@@ -287,6 +378,13 @@ class ModernScrollBar(QScrollBar):
         painter.drawRoundedRect(
             QRectF(left, handle.top(), thickness, handle.height()), radius, radius
         )
+        if self._strength.value:
+            start, length = self._light_span(handle.height(), self.LIGHT_LENGTH)
+            painter.setOpacity(self._strength.value)
+            painter.setBrush(self.BUSY_COLOR)
+            painter.drawRoundedRect(
+                QRectF(left, handle.top() + start, thickness, length), radius, radius
+            )
         painter.end()
 
 
@@ -786,7 +884,7 @@ class BusyPlaceholder(QObject):
         self._view.setPlaceholderText(self._text + "." * self._step)
 
 
-class BusyLine(QWidget):
+class BusyLine(_Sweeping, QWidget):
     """A thin line that sweeps to and fro over a text box still being filled.
 
     Once a long text fills its box, more arriving below shows nowhere in
@@ -796,57 +894,20 @@ class BusyLine(QWidget):
     animation effects off, a still line spans the whole width instead.
     """
 
-    COLOR = QColor("#3DB8AB")
     RULE_COLOR = QColor("#DCF3F0")
     THICKNESS = 2
     # The line's length, as a share of the width.
     LENGTH = 0.28
-    # From one end to the other.
-    SWEEP_MS = 1800
-    FADE_IN_MS = 200
-    # Slower, so the eye catches that the text is complete.
-    FADE_OUT_MS = 400
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setFixedHeight(3)
-        self._busy = False
-        self._sweeping = False
-        self._started_at = 0.0
-        # How far along the line is, from 0 at the left end to 1 at the right.
-        self._place = 0.0
-        self._strength = Tween(self, self._on_strength)
-
-    def is_busy(self) -> bool:
-        return self._busy
-
-    def is_sweeping(self) -> bool:
-        return self._sweeping
-
-    def set_busy(self, busy: bool) -> None:
-        if busy == self._busy:
-            return
-        self._busy = busy
-        self._strength.to(
-            1.0 if busy else 0.0, self.FADE_IN_MS if busy else self.FADE_OUT_MS
-        )
-        self._sweep_if_shown()
+        self._set_up_sweep()
 
     def line_rect(self) -> QRectF:
         """Where the line is now: a part of the width, or all of it if still."""
-        width = self.width()
-        length = width * self.LENGTH if self._sweeping else width
-        left = (width - length) * self._place if self._sweeping else 0
+        left, length = self._light_span(self.width(), self.LENGTH)
         return QRectF(left, 0, length, self.THICKNESS)
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self._sweep_if_shown()
-
-    def hideEvent(self, event):
-        super().hideEvent(event)
-        # A minimised window's widgets still count as visible.
-        self._stop_sweeping()
 
     def paintEvent(self, event):
         if not self._strength.value:
@@ -862,39 +923,10 @@ class BusyLine(QWidget):
         radius = self.THICKNESS / 2
         line = self.line_rect()
         rule = QRectF(0, line.y(), self.width(), line.height())
-        for color, rect in ((self.RULE_COLOR, rule), (self.COLOR, line)):
+        for color, rect in ((self.RULE_COLOR, rule), (self.BUSY_COLOR, line)):
             painter.setBrush(color)
             painter.drawRoundedRect(rect, radius, radius)
         painter.end()
-
-    def _on_strength(self, value: float) -> None:
-        if not value and not self._busy:
-            # It kept moving while it faded out.
-            self._stop_sweeping()
-        self.update()
-
-    def _sweep_if_shown(self) -> None:
-        if (
-            (self._busy or self._strength.value)
-            and not self._sweeping
-            and self.isVisible()
-            and ui_motion.animations_enabled()
-        ):
-            self._sweeping = True
-            self._place = 0.0
-            self._started_at = time.perf_counter()
-            ui_motion.frame_clock().subscribe(self._on_frame, self)
-
-    def _stop_sweeping(self) -> None:
-        if self._sweeping:
-            self._sweeping = False
-            ui_motion.frame_clock().unsubscribe(self._on_frame)
-
-    def _on_frame(self, now: float) -> None:
-        sweeps = max(0.0, now - self._started_at) * 1000 / self.SWEEP_MS
-        # Slows into each end and turns back.
-        self._place = (1 - math.cos(math.pi * sweeps)) / 2
-        self.update()
 
 
 def style_menu(menu: QMenu) -> None:

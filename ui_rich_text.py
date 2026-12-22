@@ -133,6 +133,8 @@ _MODIFIER_KEYS = frozenset(
 _CODE_FENCE_RE = re.compile(r"(?:`{3,}|~{3,})[ \t]*([\w#+.-]*)[ \t]*")
 # A last line of only "-" or "=", which makes the paragraph above a heading.
 _LAST_UNDERLINE_RE = re.compile(r"\n[ \t]*(?:-+|=+)[ \t]*$")
+# A line of a table, in a quote or list too.
+_TABLE_LINE_RE = re.compile(r"[ \t>]*\|")
 _RULE_RE = re.compile(r"(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}")
 # A line's edited marks, read in their Markdown order.
 _QUOTE_MARKS_RE = re.compile(r"(?:>[ ]?)*")
@@ -155,6 +157,25 @@ def without_open_underline(text: str) -> str:
     underlines it, and the whole paragraph would flash up as a heading.
     """
     return _LAST_UNDERLINE_RE.sub("", text)
+
+
+def without_open_table_row(text: str) -> str:
+    """Streamed Markdown without the table row still being written.
+
+    Filled in bit by bit, a row would move the table's columns again and
+    again, and a table's first lines would show as text with bars. So a
+    table shows once its first row is complete, then grows row by row.
+    """
+    lines = text.split("\n")
+    # What follows the last line break is still being written.
+    start = end = len(lines) - 1
+    if lines[end] and not _TABLE_LINE_RE.match(lines[end]):
+        return text
+    while start and _TABLE_LINE_RE.match(lines[start - 1]):
+        start -= 1
+    # The heading, the line of dashes below it, and a row.
+    shown = end if end - start >= 3 else start
+    return "\n".join(lines[:shown])
 
 
 def shows_as_markdown(text: str) -> bool:

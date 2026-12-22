@@ -452,7 +452,7 @@ def _line_colours(line):
     return [image.pixelColor(x, y).name().upper() for x in (4, 200, 395)]
 
 
-BLANK, RULE, LINE = "#FFFFFF", BusyLine.RULE_COLOR.name().upper(), BusyLine.COLOR.name().upper()
+BLANK, RULE, LINE = "#FFFFFF", BusyLine.RULE_COLOR.name().upper(), BusyLine.BUSY_COLOR.name().upper()
 
 
 def test_busy_line_sweeps_until_the_text_is_complete_and_then_fades(
@@ -673,3 +673,117 @@ def test_text_follows_the_window_to_another_screen(qapp, monkeypatch):
 
     assert screens == [window.screen(), window.screen()]
     window.deleteLater()
+
+
+def test_a_scroll_bar_kept_in_place_shows_nothing_until_there_is_more_to_see(qapp):
+    view = QTextEdit()
+    bar = use_modern_scroll_bar(view)
+    view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+    view.resize(200, 100)
+    view.show()
+    qapp.processEvents()
+
+    def shades():
+        image = bar.grab().toImage()
+        return {
+            image.pixel(x, y) for x in range(image.width()) for y in range(image.height())
+        }
+
+    width = view.viewport().width()
+    assert len(shades()) == 1
+
+    view.setPlainText("line\n" * 60)
+    qapp.processEvents()
+    assert len(shades()) > 1
+    assert view.viewport().width() == width
+    view.deleteLater()
+
+
+@pytest.fixture
+def filled_bar(qapp):
+    """The scroll bar of a view with more text than fits."""
+    view = QTextEdit()
+    view.setStyleSheet("QTextEdit { background-color: #FFFFFF; border: none; }")
+    bar = use_modern_scroll_bar(view)
+    view.setPlainText("line\n" * 40)
+    view.resize(200, 300)
+    view.show()
+    qapp.processEvents()
+    assert bar.maximum() > 0
+    yield bar
+    view.deleteLater()
+    qapp.processEvents()
+
+
+def _lit_rows(bar):
+    """The heights at which the light shows on the scroll bar's handle."""
+    image = bar.grab().toImage()
+    x = round(bar.width() - bar.EDGE - bar.thickness() / 2)
+    light = bar.BUSY_COLOR.name()
+    return [y for y in range(image.height()) if image.pixelColor(x, y).name() == light]
+
+
+def _handle_rows(bar):
+    image = bar.grab().toImage()
+    x = round(bar.width() - bar.EDGE - bar.thickness() / 2)
+    shades = (bar.REST_COLOR.name(), bar.BUSY_COLOR.name())
+    return [y for y in range(image.height()) if image.pixelColor(x, y).name() in shades]
+
+
+def test_a_light_runs_down_the_scroll_handle_and_back_up(filled_bar, motion_on, wait_until):
+    bar = filled_bar
+    assert _lit_rows(bar) == []
+    handle = _handle_rows(bar)
+
+    bar.set_busy(True)
+    wait_until(lambda: bar._strength.value == 1.0)
+    ui_controls.ui_motion.frame_clock().unsubscribe(bar._on_frame)
+    tops = []
+    for sweeps in (0, 0.5, 1, 1.5, 2):
+        bar._on_frame(bar._started_at + sweeps * bar.SWEEP_MS / 1000)
+        lit = _lit_rows(bar)
+        assert len(lit) == pytest.approx(len(handle) * bar.LIGHT_LENGTH, abs=4)
+        assert set(lit) <= set(handle)
+        tops.append(lit[0])
+
+    top, middle, bottom, middle_again, top_again = tops
+    assert top == top_again < middle == middle_again < bottom
+    assert top - handle[0] <= 2
+    # The handle itself stays as long as it was.
+    assert _handle_rows(bar)[0] == handle[0]
+
+
+def test_the_scroll_light_fades_once_the_work_is_complete(filled_bar, motion_on, wait_until):
+    bar = filled_bar
+    bar.set_busy(True)
+    wait_until(lambda: bar._strength.value == 1.0)
+
+    bar.set_busy(False)
+
+    assert bar.is_sweeping()
+    wait_until(lambda: not bar.is_sweeping())
+    assert _lit_rows(bar) == []
+
+
+def test_the_scroll_light_holds_still_without_motion(filled_bar):
+    bar = filled_bar
+    handle = _handle_rows(bar)
+
+    bar.set_busy(True)
+    assert not bar.is_sweeping()
+    assert len(_lit_rows(bar)) == pytest.approx(len(handle), abs=2)
+
+    bar.set_busy(False)
+    assert _lit_rows(bar) == []
+
+
+def test_no_scroll_light_shows_while_everything_fits(filled_bar, motion_on, wait_until):
+    bar = filled_bar
+    view = bar.parentWidget().parentWidget()
+    view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+    view.setPlainText("One line.")
+
+    bar.set_busy(True)
+    wait_until(lambda: bar._strength.value == 1.0)
+
+    assert _lit_rows(bar) == []

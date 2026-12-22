@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from PyQt6 import sip
 from PyQt6.QtCore import QPoint, QPointF, Qt
-from PyQt6.QtGui import QWheelEvent
+from PyQt6.QtGui import QTextBlockFormat, QTextCursor, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
@@ -553,3 +553,66 @@ def test_a_list_bullet_shows_with_its_text_not_ahead_of_it(revealing_view, motio
     )
     assert _ink(view, 0) > 60
     assert bullet_ink < 20
+
+
+_TABLE = "Shown before the table.\n\n| Name | Value |\n| --- | --- |\n| alpha | one |\n"
+
+
+def _show_table(view, markdown):
+    """Show a table with the translation's line spacing."""
+    view.setMarkdown(markdown)
+    cursor = QTextCursor(view.document())
+    cursor.select(QTextCursor.SelectionType.Document)
+    spacing = QTextBlockFormat()
+    spacing.setLineHeight(140, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+    cursor.mergeBlockFormat(spacing)
+    view.text_reveal.note_text()
+
+
+def _borders(view):
+    """The heights at which one of the table's horizontal borders shows."""
+    image = view.viewport().grab().toImage()
+    return [
+        y for y in range(image.height())
+        if all(image.pixelColor(x, y).lightness() < 215 for x in range(12, 45))
+    ]
+
+
+def test_a_table_fading_in_leaves_the_text_above_it_alone(revealing_view, motion_on, wait_until):
+    view = revealing_view
+    view.setMarkdown("Shown before the table.")
+    view.text_reveal.note_text()
+    wait_until(lambda: not view.text_reveal.is_revealing())
+
+    def first_line():
+        document = view.document()
+        rect = document.documentLayout().blockBoundingRect(document.begin())
+        return view.viewport().grab(rect.toAlignedRect()).toImage()
+
+    shown = first_line()
+    view.setMarkdown(_TABLE)
+    view.text_reveal.note_text()
+
+    # Qt places a cell's text from the cell's corner; read as the page's, the
+    # veils over the table would cover the first line instead.
+    text = view.document().toPlainText()
+    assert first_line() == shown
+    assert _ink(view, text.index("alpha")) < 20
+    wait_until(lambda: not view.text_reveal.is_revealing())
+    assert _ink(view, text.index("alpha")) > 100
+
+
+def test_a_table_row_fades_in_with_its_borders(revealing_view, motion_on, wait_until):
+    view = revealing_view
+    _show_table(view, _TABLE)
+    assert _borders(view) == []
+    wait_until(lambda: not view.text_reveal.is_revealing())
+    first = _borders(view)
+    assert len(first) == 3
+
+    # The line under the last row was there already; the new row's own is new.
+    _show_table(view, _TABLE + "| beta | two |\n")
+    assert _borders(view) == first
+    wait_until(lambda: not view.text_reveal.is_revealing())
+    assert _borders(view)[:3] == first
+    assert len(_borders(view)) == 4

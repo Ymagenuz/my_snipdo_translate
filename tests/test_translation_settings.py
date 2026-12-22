@@ -1281,6 +1281,54 @@ def test_a_list_starting_under_a_paragraph_does_not_flash_a_heading(app, edit_wi
     assert heading_levels()[-1] == 2
 
 
+def test_text_does_not_wrap_anew_when_the_result_fills_its_box(app, edit_window, qapp):
+    window, workers = edit_window
+    window.show()
+    qapp.processEvents()
+    assert window.handle_new_request("A plain sentence to translate.")
+    workers[-1].chunk_received.emit("A paragraph of the translation.\n\n")
+    qapp.processEvents()
+    bar = window.txt_result.verticalScrollBar()
+    width = window.txt_result.viewport().width()
+    assert bar.maximum() == 0
+
+    workers[-1].chunk_received.emit("A paragraph of the translation.\n\n" * 60)
+    window.flush_live_translation()
+    qapp.processEvents()
+
+    assert bar.maximum() > 0
+    assert window.txt_result.viewport().width() == width
+    window.hide()
+
+
+@pytest.mark.parametrize("ending", ["complete", "stop", "failure", "edit"])
+def test_a_streamed_table_grows_by_whole_rows(app, edit_window, ending):
+    window, workers = edit_window
+    assert window.handle_new_request("A plain sentence to translate.")
+
+    def streamed(chunk):
+        workers[-1].chunk_received.emit(chunk)
+        window.flush_live_translation()
+        return window.txt_result.toPlainText().split()
+
+    # Until there is something to show, the box says what it waits for.
+    assert streamed("| Name | Value |\n| --- |") == []
+    assert window.result_busy.is_active()
+    assert streamed(" --- |\n| alpha | one |\n| be") == ["Name", "Value", "alpha", "one"]
+    assert not window.result_busy.is_active()
+
+    # However it ends, what arrived of the last row shows as well.
+    if ending == "complete":
+        workers[-1].complete()
+    elif ending == "stop":
+        window.stop_translation()
+    elif ending == "failure":
+        workers[-1].finished.emit(False, "network down")
+    else:
+        window.btn_edit_origin.click()
+    assert window.txt_result.toPlainText().split() == ["Name", "Value", "alpha", "one", "be"]
+
+
 def test_live_render_shows_formula_source_until_the_final_render(
     app, edit_window, monkeypatch
 ):
@@ -3917,9 +3965,13 @@ def test_a_line_runs_over_the_result_until_the_translation_ends(
     bar = window.txt_result.verticalScrollBar()
     bar.setValue(bar.maximum())
     assert line.is_busy()
+    # The scroll bar's light keeps step with it.
+    assert bar.is_sweeping()
+    assert bar._place == pytest.approx(line._place, abs=0.02)
     assert (line.geometry(), window.txt_result.geometry()) == places
     workers[-1].complete()
     assert not line.is_busy()
+    assert not bar.is_busy()
     wait_until(lambda: not line.is_sweeping())
     assert (line.geometry(), window.txt_result.geometry()) == places
 
