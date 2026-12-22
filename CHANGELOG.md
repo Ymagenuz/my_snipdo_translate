@@ -4,6 +4,13 @@
 
 What changed in each SnipDo Translate release. The app shows this list on the **About** page in Settings.
 
+## 13.6.0 — 2026-12-22
+
+- **See that a translation is still running.** A thin teal line sweeps to and fro under the translation's heading until the translation is complete, so with a long text you can tell more is coming however far you've scrolled. It fades out when the translation finishes or you stop it. With **Animation effects** off in Windows, it's a still line across the full width.
+- **No more flicker while you scroll.** Scrolling a translation that was still arriving made it flicker: the scroll bar disappeared and came back with every update, and a paragraph could flash up as a heading when a list started under it. Both now stay steady, in the back-translation too.
+- **Drag the scroll bar while text arrives.** Each update used to make you lose hold of the scroll bar's handle; now it keeps following your drag.
+- **Text fades in strictly in reading order.** When text arrived quickly, newer words could show before the ones in front of them.
+
 ## 13.5.0 — 2026-12-10
 
 - **Links look like links.** Links in the translation, the back-translation and **History** used to look just like the text around them. They're now blue and underlined everywhere, as in the input box, and hovering one shows where it goes.
