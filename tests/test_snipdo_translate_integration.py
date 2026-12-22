@@ -133,6 +133,9 @@ class _ScrollBarStub:
     def setValue(self, value):
         self.position = value
 
+    def isVisibleTo(self, _ancestor):
+        return False
+
 
 class _BusyPlaceholderStub:
     def __init__(self):
@@ -160,6 +163,12 @@ class _TextEditStub(_WidgetStub):
 
     def verticalScrollBar(self):
         return self.scroll_bar
+
+    def verticalScrollBarPolicy(self):
+        return None
+
+    def setVerticalScrollBarPolicy(self, _policy):
+        return None
 
     def setTextCursor(self, _cursor):
         return None

@@ -130,9 +130,11 @@ from ui_controls import (
     DROPDOWN_STYLE,
     MENU_STYLE,
     TOOLTIP_STYLE,
+    BusyLine,
     BusyPlaceholder,
     DropdownComboBox,
     ModernCheckBox,
+    keep_scroll_position,
     style_popup_list,
     use_even_text_strokes,
     render_soft_shadow,
@@ -157,6 +159,7 @@ from ui_rich_text import (
     MarkdownEditing,
     is_markdown_structured_text,
     set_view_markdown,
+    without_open_underline,
 )
 from window_placement import (
     WINDOW_PLACEMENT_FILE_NAME,
@@ -5456,10 +5459,8 @@ class TranslationWindow(QWidget):
 
         card_layout.addLayout(result_header_layout)
 
-        line = QFrame()
-        line.setFrameShape(QFrame.Shape.HLine)
-        line.setStyleSheet("background-color: transparent; border-top: 1px dashed #E0E0E0; max-height: 1px; margin: 4px 0;")
-        card_layout.addWidget(line)
+        self.result_line = BusyLine()
+        card_layout.addWidget(self.result_line)
 
         self.txt_result = InteractiveTextEdit()
         self.txt_result.setReadOnly(True)
@@ -5975,8 +5976,11 @@ class TranslationWindow(QWidget):
         *,
         preview: bool = False,
     ) -> bool:
-        """Render Markdown; a preview shows formulas as source instead of images."""
+        """Render Markdown; a preview, of text still streaming in, shows
+        formulas as source instead of images."""
         markdown_text = (markdown_text or "").strip()
+        if preview:
+            markdown_text = without_open_underline(markdown_text)
         if not markdown_text:
             widget.clear()
             return True
@@ -7276,12 +7280,11 @@ class TranslationWindow(QWidget):
 
     def render_back_translation(self):
         """Render the back-translation without moving the reader's place in it."""
-        scroll_bar = self.txt_back_translation.verticalScrollBar()
-        position = scroll_bar.value()
-        self.render_markdown_text(
-            self.txt_back_translation, self.back_translation_text, "back",
-        )
-        scroll_bar.setValue(position)
+        with keep_scroll_position(self.txt_back_translation):
+            self.render_markdown_text(
+                self.txt_back_translation, self.back_translation_text, "back",
+                preview=self.back_thread is not None,
+            )
         if self.txt_back_translation.text_reveal is not None:
             self.txt_back_translation.text_reveal.note_text()
 
@@ -7750,12 +7753,10 @@ class TranslationWindow(QWidget):
 
     def render_result_in_place(self, *, preview: bool) -> None:
         """Re-render the response without moving the reader's scroll position."""
-        scroll_bar = self.txt_result.verticalScrollBar()
-        position = scroll_bar.value()
-        self.render_markdown_text(
-            self.txt_result, self.full_translation, "result", preview=preview,
-        )
-        scroll_bar.setValue(position)
+        with keep_scroll_position(self.txt_result):
+            self.render_markdown_text(
+                self.txt_result, self.full_translation, "result", preview=preview,
+            )
         if self.txt_result.text_reveal is not None:
             self.txt_result.text_reveal.note_text()
 
@@ -7807,11 +7808,15 @@ class TranslationWindow(QWidget):
         self.refresh_stop_button()
 
     def refresh_stop_button(self):
-        """Stop shows beside the heading while a translation runs or an image is read."""
+        """Stop shows beside the heading while a translation runs or an image is read.
+
+        A line sweeps under the heading as well while a translation runs.
+        """
         if not hasattr(self, "btn_stop"):
             return
         reading = getattr(self, "ocr_thread", None) is not None
         self.btn_stop.setVisible(self.trans_thread is not None or reading)
+        self.result_line.set_busy(self.trans_thread is not None)
         self.btn_stop.setToolTip(tr("main.stop.ocr_tooltip" if reading else "main.stop.tooltip"))
         self.btn_translate.setVisible(self.source_mode == "manual")
         if hasattr(self, "history_panel"):

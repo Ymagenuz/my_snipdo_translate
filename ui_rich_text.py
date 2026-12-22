@@ -131,6 +131,8 @@ _MODIFIER_KEYS = frozenset(
     for key in (Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_Meta)
 )
 _CODE_FENCE_RE = re.compile(r"(?:`{3,}|~{3,})[ \t]*([\w#+.-]*)[ \t]*")
+# A last line of only "-" or "=", which makes the paragraph above a heading.
+_LAST_UNDERLINE_RE = re.compile(r"\n[ \t]*(?:-+|=+)[ \t]*$")
 _RULE_RE = re.compile(r"(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}")
 # A line's edited marks, read in their Markdown order.
 _QUOTE_MARKS_RE = re.compile(r"(?:>[ ]?)*")
@@ -144,6 +146,15 @@ def is_markdown_structured_text(text: str) -> bool:
         return False
 
     return bool(_MARKDOWN_BLOCK_RE.search(text))
+
+
+def without_open_underline(text: str) -> str:
+    """Streamed Markdown without a last line that may not be what it seems.
+
+    Until its text arrives, the "-" of a list item right below a paragraph
+    underlines it, and the whole paragraph would flash up as a heading.
+    """
+    return _LAST_UNDERLINE_RE.sub("", text)
 
 
 def shows_as_markdown(text: str) -> bool:

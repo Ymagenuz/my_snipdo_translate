@@ -611,9 +611,10 @@ class TextReveal(QObject):
     """Fades text into a view as it streams in.
 
     Each new paragraph or list item fades in as a whole, and its characters
-    follow one after another in reading order. The text itself is left
-    alone: veils in the view's background colour cover what just arrived
-    and thin out, so headings, links and formulas keep their own colours.
+    follow one after another in reading order, after any still to come from
+    the call before. The text itself is left alone: veils in the view's
+    background colour cover what just arrived and thin out, so headings,
+    links and formulas keep their own colours.
     Call note_text() after each render of the streamed text, paint() at the
     end of the view's paintEvent, and reset() before the view starts over.
     """
@@ -660,9 +661,15 @@ class TextReveal(QObject):
             ]
             return
         now = time.perf_counter()
+        begin = now
+        if self._arrivals:
+            # Starting at once would show this text ahead of the text before it.
+            last_first, last_end, last_begin, last_step = self._arrivals[-1]
+            begin = max(now, last_begin + (last_end - last_first) * last_step)
         count = len(text) - first
-        step = min(REVEAL_STAGGER_MS, REVEAL_SPREAD_MS / count) / 1000
-        self._arrivals.append((first, len(text), now, step))
+        time_left = max(0.0, now + REVEAL_SPREAD_MS / 1000 - begin)
+        step = min(REVEAL_STAGGER_MS / 1000, time_left / count)
+        self._arrivals.append((first, len(text), begin, step))
         block = document.findBlock(first)
         if block.position() < first:
             block = block.next()  # The block already showing goes on.
@@ -670,7 +677,7 @@ class TextReveal(QObject):
             # In step with its first character, so a list's bullet shows
             # with its text rather than ahead of it.
             self._blocks.setdefault(
-                block.position(), now + (block.position() - first) * step
+                block.position(), begin + (block.position() - first) * step
             )
             block = block.next()
         if not self._running:

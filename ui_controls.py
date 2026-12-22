@@ -11,6 +11,8 @@ from __future__ import annotations
 import ctypes
 import html
 import math
+import time
+from contextlib import contextmanager
 from ctypes import wintypes
 from functools import lru_cache
 
@@ -305,6 +307,25 @@ def use_modern_scroll_bar(area: QAbstractScrollArea) -> ModernScrollBar:
     _installed_bars[key] = bar
     bar.destroyed.connect(lambda _object=None, key=key: _installed_bars.pop(key, None))
     return bar
+
+
+@contextmanager
+def keep_scroll_position(area: QAbstractScrollArea):
+    """Let the block refill an area without moving the reader or the scroll bar.
+
+    Emptied and filled again, the area would hide its bar and show it anew,
+    which ends a drag of the handle and resizes the area twice.
+    """
+    bar = area.verticalScrollBar()
+    position = bar.value()
+    policy = area.verticalScrollBarPolicy()
+    if bar.isVisibleTo(area):
+        area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+    try:
+        yield
+    finally:
+        area.setVerticalScrollBarPolicy(policy)
+        bar.setValue(position)
 
 
 @lru_cache(maxsize=1)
@@ -763,6 +784,117 @@ class BusyPlaceholder(QObject):
     def _advance(self) -> None:
         self._step = self._step % 3 + 1
         self._view.setPlaceholderText(self._text + "." * self._step)
+
+
+class BusyLine(QWidget):
+    """A thin line that sweeps to and fro over a text box still being filled.
+
+    Once a long text fills its box, more arriving below shows nowhere in
+    view; the line stays put above the box however far it is scrolled. It
+    runs along a faint rule, and both keep their strip of space when they
+    aren't showing, so nothing moves as they fade in and out. With Windows'
+    animation effects off, a still line spans the whole width instead.
+    """
+
+    COLOR = QColor("#3DB8AB")
+    RULE_COLOR = QColor("#DCF3F0")
+    THICKNESS = 2
+    # The line's length, as a share of the width.
+    LENGTH = 0.28
+    # From one end to the other.
+    SWEEP_MS = 1800
+    FADE_IN_MS = 200
+    # Slower, so the eye catches that the text is complete.
+    FADE_OUT_MS = 400
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setFixedHeight(3)
+        self._busy = False
+        self._sweeping = False
+        self._started_at = 0.0
+        # How far along the line is, from 0 at the left end to 1 at the right.
+        self._place = 0.0
+        self._strength = Tween(self, self._on_strength)
+
+    def is_busy(self) -> bool:
+        return self._busy
+
+    def is_sweeping(self) -> bool:
+        return self._sweeping
+
+    def set_busy(self, busy: bool) -> None:
+        if busy == self._busy:
+            return
+        self._busy = busy
+        self._strength.to(
+            1.0 if busy else 0.0, self.FADE_IN_MS if busy else self.FADE_OUT_MS
+        )
+        self._sweep_if_shown()
+
+    def line_rect(self) -> QRectF:
+        """Where the line is now: a part of the width, or all of it if still."""
+        width = self.width()
+        length = width * self.LENGTH if self._sweeping else width
+        left = (width - length) * self._place if self._sweeping else 0
+        return QRectF(left, 0, length, self.THICKNESS)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sweep_if_shown()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        # A minimised window's widgets still count as visible.
+        self._stop_sweeping()
+
+    def paintEvent(self, event):
+        if not self._strength.value:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setOpacity(self._strength.value)
+        painter.setPen(Qt.PenStyle.NoPen)
+        # On a scaled screen the strip can start between two pixels, which
+        # would blur the line's edges; start it on the next whole one.
+        device = painter.deviceTransform()
+        painter.translate(0, (math.ceil(device.dy()) - device.dy()) / device.m22())
+        radius = self.THICKNESS / 2
+        line = self.line_rect()
+        rule = QRectF(0, line.y(), self.width(), line.height())
+        for color, rect in ((self.RULE_COLOR, rule), (self.COLOR, line)):
+            painter.setBrush(color)
+            painter.drawRoundedRect(rect, radius, radius)
+        painter.end()
+
+    def _on_strength(self, value: float) -> None:
+        if not value and not self._busy:
+            # It kept moving while it faded out.
+            self._stop_sweeping()
+        self.update()
+
+    def _sweep_if_shown(self) -> None:
+        if (
+            (self._busy or self._strength.value)
+            and not self._sweeping
+            and self.isVisible()
+            and ui_motion.animations_enabled()
+        ):
+            self._sweeping = True
+            self._place = 0.0
+            self._started_at = time.perf_counter()
+            ui_motion.frame_clock().subscribe(self._on_frame, self)
+
+    def _stop_sweeping(self) -> None:
+        if self._sweeping:
+            self._sweeping = False
+            ui_motion.frame_clock().unsubscribe(self._on_frame)
+
+    def _on_frame(self, now: float) -> None:
+        sweeps = max(0.0, now - self._started_at) * 1000 / self.SWEEP_MS
+        # Slows into each end and turns back.
+        self._place = (1 - math.cos(math.pi * sweeps)) / 2
+        self.update()
 
 
 def style_menu(menu: QMenu) -> None:

@@ -12,6 +12,7 @@ from ui_rich_text import (
     MarkdownEditing,
     quote_level,
     shows_as_markdown,
+    without_open_underline,
 )
 
 
@@ -789,3 +790,20 @@ def test_typing_a_mark_after_a_shown_quote_mark_starts_a_list(editor, qapp):
 
     assert editor.source_text() == "> quoted\n\n> - item"
     assert editor.toPlainText() == "quoted\n> - item"
+
+
+@pytest.mark.parametrize(
+    ("streamed", "shown"),
+    [
+        ("Three steps:\n-", "Three steps:"),
+        ("Three steps:\n  - ", "Three steps:"),
+        ("Title\n===", "Title"),
+        # Once more follows, the line is what it is.
+        ("Three steps:\n- o", "Three steps:\n- o"),
+        ("Title\n---\nText", "Title\n---\nText"),
+        ("A dash -", "A dash -"),
+        ("-", "-"),
+    ],
+)
+def test_a_line_that_may_not_be_an_underline_waits(streamed, shown):
+    assert without_open_underline(streamed) == shown

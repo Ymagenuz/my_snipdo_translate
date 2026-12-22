@@ -16,6 +16,7 @@ from openai import OpenAI as SdkOpenAI
 from PyQt6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QSize, Qt
 from PyQt6.QtGui import (
     QHelpEvent,
+    QMouseEvent,
     QPalette,
     QResizeEvent,
     QTextCursor,
@@ -1225,6 +1226,59 @@ def test_stream_and_final_render_keep_the_reader_in_place(
     qapp.processEvents()
     assert window.btn_copy.isEnabled()
     assert scroll_bar.value() == position
+
+
+def test_scroll_handle_can_be_dragged_while_text_streams_in(app, edit_window, qapp):
+    window, workers = edit_window
+    window.show()
+    qapp.processEvents()
+    assert window.handle_new_request("A plain sentence to translate.")
+    workers[-1].chunk_received.emit("A paragraph of the translation.\n\n" * 60)
+    qapp.processEvents()
+    bar = window.txt_result.verticalScrollBar()
+
+    def mouse(kind, y):
+        position = QPointF(bar.width() - 4, y)
+        QApplication.sendEvent(bar, QMouseEvent(
+            kind, position, QPointF(bar.mapToGlobal(position)),
+            Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        ))
+
+    mouse(QEvent.Type.MouseButtonPress, 14)
+    values = [bar.value()]
+    for step in range(1, 5):
+        workers[-1].chunk_received.emit("Another paragraph.\n\n")
+        window.flush_live_translation()
+        mouse(QEvent.Type.MouseMove, 14 + 5 * step)
+        values.append(bar.value())
+
+    assert values[0] == 0
+    assert values == sorted(set(values))
+    mouse(QEvent.Type.MouseButtonRelease, 34)
+    window.hide()
+
+
+def test_a_list_starting_under_a_paragraph_does_not_flash_a_heading(app, edit_window):
+    window, workers = edit_window
+    assert window.handle_new_request("A plain sentence to translate.")
+
+    def heading_levels():
+        document = window.txt_result.document()
+        blocks = (document.findBlockByNumber(n) for n in range(document.blockCount()))
+        return [block.blockFormat().headingLevel() for block in blocks]
+
+    workers[-1].chunk_received.emit("Three steps:")
+    for chunk in ("\n-", " ", "first", "\n-"):
+        workers[-1].chunk_received.emit(chunk)
+        window.flush_live_translation()
+        assert not any(heading_levels())
+    assert window.txt_result.toPlainText() == "Three steps:\nfirst"
+
+    # A finished translation shows as written, underlined headings included.
+    workers[-1].chunk_received.emit(" second\n\nTitle\n---")
+    workers[-1].complete()
+    assert heading_levels()[-1] == 2
 
 
 def test_live_render_shows_formula_source_until_the_final_render(
@@ -3842,6 +3896,56 @@ def test_stop_shows_beside_the_heading_while_running(edit_window):
     assert window.btn_translate.isHidden()
 
 
+def test_a_line_runs_over_the_result_until_the_translation_ends(
+    app, edit_window, qapp, motion_on, monkeypatch, wait_until
+):
+    window, workers = edit_window
+    window.show()
+    qapp.processEvents()
+    line = window.result_line
+    places = line.geometry(), window.txt_result.geometry()
+    assert not line.is_busy()
+
+    def start():
+        window.txt_origin.setPlainText("这是一个测试句子。")
+        window.start_manual_translation()
+        assert line.is_sweeping()
+
+    start()
+    # Text arriving, which ends "Translating..." in the box, doesn't end the line.
+    workers[-1].chunk_received.emit("This is a test sentence.\n\n" * 40)
+    bar = window.txt_result.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    assert line.is_busy()
+    assert (line.geometry(), window.txt_result.geometry()) == places
+    workers[-1].complete()
+    assert not line.is_busy()
+    wait_until(lambda: not line.is_sweeping())
+    assert (line.geometry(), window.txt_result.geometry()) == places
+
+    start()
+    window.btn_stop.click()
+    assert not line.is_busy()
+
+    start()
+    workers[-1].finished.emit(False, "Connection timed out")
+    assert not line.is_busy()
+
+    # A new request takes over from one still running.
+    start()
+    assert window.handle_new_request("A selected sentence to translate.")
+    assert line.is_busy()
+
+    def cannot_start(*_args):
+        raise RuntimeError("no more threads")
+
+    monkeypatch.setattr(app, "TranslationThread", cannot_start)
+    window.handle_new_request("Another selected sentence to translate.")
+    assert window.trans_thread is None
+    assert not line.is_busy()
+    window.hide()
+
+
 def test_stop_keeps_the_partial_translation_and_drops_later_output(edit_window):
     window, workers = edit_window
     window.txt_origin.setPlainText("这是第一句。这是第二句。")
@@ -4529,6 +4633,8 @@ def test_a_pasted_screenshot_shows_in_the_box_while_it_is_read(ocr_window, qapp)
     assert window.lbl_result.text() == "READING TEXT"
     assert window.btn_stop.isVisible()
     assert window.btn_stop.toolTip() == "Stop reading the image"
+    # The image has a line of its own; the translation's waits its turn.
+    assert not window.result_line.is_busy()
     # The buttons keep their names while the image is read.
     assert window.btn_translate.text() == "Translate (Ctrl+Enter)"
     assert not window.btn_translate.isEnabled()
@@ -4544,6 +4650,7 @@ def test_a_pasted_screenshot_shows_in_the_box_while_it_is_read(ocr_window, qapp)
     assert not window.origin_image_bar.image().isNull()
     QTest.qWait(120)
     assert workers[-1].text == "Recognized line"
+    assert window.result_line.is_busy()
     window.hide()
 
 

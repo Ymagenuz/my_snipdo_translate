@@ -1,7 +1,7 @@
 import gc
 from types import SimpleNamespace
 
-from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, Qt
 from PyQt6.QtGui import QColor, QEnterEvent, QFont
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
@@ -22,11 +22,13 @@ from ui_controls import (
     DROPDOWN_STYLE,
     TOOLTIP_WIDTH,
     MENU_STYLE,
+    BusyLine,
     BusyPlaceholder,
     DropdownComboBox,
     ModernCheckBox,
     ModernScrollBar,
     POPUP_LIST_STYLE,
+    keep_scroll_position,
     style_menu,
     style_popup_list,
     suit_text_to_screen,
@@ -184,6 +186,35 @@ def test_scroll_bar_has_no_arrow_buttons_and_its_handle_can_be_grabbed(scroll_ba
     )
     assert scroll_bar.isSliderDown()
     QTest.mouseRelease(scroll_bar, Qt.MouseButton.LeftButton)
+
+
+class _HideSpy(QObject):
+    def __init__(self):
+        super().__init__()
+        self.hides = 0
+
+    def eventFilter(self, _watched, event):
+        self.hides += event.type() == QEvent.Type.Hide
+        return False
+
+
+def test_refilled_text_keeps_the_scroll_bar_and_the_readers_place(scroll_bar):
+    view = scroll_bar.parentWidget().parentWidget()
+    spy = _HideSpy()
+    scroll_bar.installEventFilter(spy)
+    scroll_bar.setValue(700)
+
+    with keep_scroll_position(view):
+        view.setPlainText("\n".join(f"Line {number}" for number in range(320)))
+
+    assert scroll_bar.value() == 700
+    assert spy.hides == 0
+
+    # A scroll bar no longer needed still goes.
+    with keep_scroll_position(view):
+        view.setPlainText("Short.")
+    assert not scroll_bar.isVisible()
+    scroll_bar.removeEventFilter(spy)
 
 
 @pytest.fixture
@@ -398,6 +429,114 @@ def test_busy_placeholder_holds_still_without_motion(busy_view):
     assert busy.is_active()
     busy.stop()
     assert not busy.is_active()
+
+
+@pytest.fixture
+def busy_line(qapp):
+    box = QWidget()
+    box.setStyleSheet("background-color: #FFFFFF;")
+    line = BusyLine(box)
+    line.setGeometry(0, 10, 400, line.height())
+    box.resize(400, 40)
+    box.show()
+    qapp.processEvents()
+    yield line
+    box.deleteLater()
+    qapp.processEvents()
+
+
+def _line_colours(line):
+    """What the strip shows at its left end, in the middle and at its right end."""
+    image = line.window().grab().toImage()
+    y = line.y() + 1
+    return [image.pixelColor(x, y).name().upper() for x in (4, 200, 395)]
+
+
+BLANK, RULE, LINE = "#FFFFFF", BusyLine.RULE_COLOR.name().upper(), BusyLine.COLOR.name().upper()
+
+
+def test_busy_line_sweeps_until_the_text_is_complete_and_then_fades(
+    busy_line, motion_on, wait_until
+):
+    assert _line_colours(busy_line) == [BLANK] * 3
+
+    busy_line.set_busy(True)
+    assert busy_line.is_sweeping()
+    start = busy_line.line_rect().left()
+    wait_until(lambda: busy_line.line_rect().left() > start + 5)
+
+    busy_line.set_busy(False)
+    # It moves on while it fades, rather than stopping dead.
+    assert busy_line.is_sweeping()
+    assert _line_colours(busy_line) != [BLANK] * 3
+    wait_until(lambda: not busy_line.is_sweeping())
+    assert _line_colours(busy_line) == [BLANK] * 3
+
+
+def test_busy_line_travels_from_end_to_end_and_back(busy_line, motion_on, wait_until):
+    busy_line.set_busy(True)
+    wait_until(lambda: busy_line._strength.value == 1.0)
+    ui_controls.ui_motion.frame_clock().unsubscribe(busy_line._on_frame)
+    length = busy_line.width() * BusyLine.LENGTH
+    seen = []
+    for sweeps in (0, 0.5, 1, 1.5, 2):
+        busy_line._on_frame(busy_line._started_at + sweeps * BusyLine.SWEEP_MS / 1000)
+        assert busy_line.line_rect().width() == pytest.approx(length)
+        seen.append((busy_line.line_rect().center().x(), _line_colours(busy_line)))
+
+    left, middle, right = length / 2, 200, 400 - length / 2
+    assert [x for x, _colours in seen] == pytest.approx([left, middle, right, middle, left])
+    assert [colours for _x, colours in seen] == [
+        [LINE, RULE, RULE], [RULE, LINE, RULE], [RULE, RULE, LINE],
+        [RULE, LINE, RULE], [LINE, RULE, RULE],
+    ]
+
+
+def test_busy_line_holds_still_across_the_width_without_motion(busy_line):
+    busy_line.set_busy(True)
+
+    assert not busy_line.is_sweeping()
+    assert _line_colours(busy_line) == [LINE] * 3
+
+    busy_line.set_busy(False)
+    assert _line_colours(busy_line) == [BLANK] * 3
+
+
+def test_busy_line_rests_while_its_window_is_hidden(busy_line, motion_on):
+    box = busy_line.window()
+    box.hide()
+    busy_line.set_busy(True)
+    assert not busy_line.is_sweeping()
+
+    box.show()
+    assert busy_line.is_sweeping()
+    box.hide()
+    assert not busy_line.is_sweeping()
+    box.show()
+    assert busy_line.is_sweeping()
+
+    # Finished while hidden: nothing is left over when the window returns.
+    box.hide()
+    busy_line.set_busy(False)
+    box.show()
+    assert not busy_line.is_sweeping()
+    assert _line_colours(busy_line) == [BLANK] * 3
+
+
+def test_busy_line_carries_on_when_more_work_starts_mid_fade(
+    busy_line, motion_on, wait_until
+):
+    busy_line.set_busy(True)
+    wait_until(lambda: busy_line._strength.value == 1.0)
+    busy_line.set_busy(False)
+    wait_until(lambda: busy_line._strength.value < 0.9)
+    place = busy_line.line_rect().left()
+
+    busy_line.set_busy(True)
+
+    assert busy_line.line_rect().left() == place
+    wait_until(lambda: busy_line._strength.value == 1.0)
+    assert busy_line.is_sweeping()
 
 
 def test_text_menus_look_like_the_history_menu(qapp):

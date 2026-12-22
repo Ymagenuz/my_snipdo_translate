@@ -501,6 +501,27 @@ def test_streamed_text_appears_in_reading_order(revealing_view, motion_on):
     assert _ink(view, 0) > _ink(view, 50) + 60
 
 
+def test_text_arriving_mid_fade_waits_for_the_text_before_it(revealing_view, motion_on):
+    view = revealing_view
+    first = "Words that arrive together in one chunk of the stream. "
+    view.setPlainText(first)
+    view.text_reveal.note_text()
+    QTest.qWait(60)
+    view.setPlainText(first + "More words follow while the first still fade in.")
+    view.text_reveal.note_text()
+
+    # Every character starts to show no earlier than the one before it.
+    starts = [
+        begin + (index - start) * step
+        for start, end, begin, step in view.text_reveal._arrivals
+        for index in range(start, end)
+    ]
+    assert len(starts) == len(view.toPlainText())
+    assert starts == sorted(starts)
+    # However it queues, the end is not held up for longer than a lone chunk.
+    assert starts[-1] <= time.perf_counter() + ui_motion.REVEAL_SPREAD_MS / 1000
+
+
 def test_streamed_text_shows_at_once_without_animations(revealing_view):
     view = revealing_view
     view.setPlainText("All at once.")
