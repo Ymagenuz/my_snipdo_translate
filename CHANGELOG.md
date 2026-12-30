@@ -4,6 +4,14 @@
 
 What changed in each SnipDo Translate release. The app shows this list on the **About** page in Settings.
 
+## 13.7.0 — 2026-12-30
+
+- **Choose who serves your OpenRouter model.** OpenRouter passes each request on to one of many providers, and their prices, speed and handling of your text differ. The **API** page in Settings now lists the model's providers with their prices and, with an API key, their speed. Tick as many as you like and put them in the order they're tried; a check box decides whether another provider may step in when all of yours are down.
+- **Keep your text private.** Tick **Only providers that don't keep your text** to use only providers OpenRouter lists as keeping no data, including any that step in.
+- **See what a model can do and costs.** For OpenRouter, the page shows when a model was released, whether it reads images and thinks, and about what 1,000 word lookups cost. Choosing another model sets **Image input** and **Turn off thinking** to match it.
+- **DeepSeek V4.1 Flash 1214 to start with.** New installations start on OpenRouter with `deepseek/deepseek-v4.1-flash-1214`, thinking off, served by Morph, then Particle AI, then DeepInfra. In our test it answered faster than GPT-6 Luna at a lower cost, though Luna handled idioms better. A model saved in your settings is kept. If you use OpenRouter with its preset options unchanged, you move to the new model; to go back, enter `openai/gpt-6-luna` on the **API** page.
+- **The API page scrolls** when it's taller than the window, so it fits small screens.
+
 ## 13.6.1 — 2026-12-22
 
 - **Tables no longer make the text flicker.** While a translation with a table was still arriving, words in its first lines vanished and faded back in. They now stay as they are, in the back-translation too.
