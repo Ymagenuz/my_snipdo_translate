@@ -67,6 +67,10 @@ def update(qapp, tmp_path, monkeypatch):
     controller = flow.UpdateFlow(window, downloader=downloader)
     controller.errors = []
     controller.failed.connect(controller.errors.append)
+    controller.events = []
+    controller.changed.connect(lambda: controller.events.append("changed"))
+    controller.progressed.connect(lambda: controller.events.append(controller.percent))
+    controller.ready.connect(lambda: controller.events.append("ready"))
     controller.test_job = Job()
     monkeypatch.setattr(flow, "install_unavailable_reason", lambda: "")
     monkeypatch.setattr(flow, "prepare_install", lambda *_args: controller.test_job)
@@ -80,13 +84,25 @@ def release():
     return ReleaseInfo("99.0.0", "https://github.com/Ymagenuz/my_snipdo_translate/releases/tag/v99.0.0")
 
 
-def prepare(update):
-    update.start(release())
-    update.downloader.completed.emit(update.downloader.calls[-1][1], "a" * 64)
+def wait_for_preparation(update):
     deadline = time.monotonic() + 5
     while update._worker is not None and time.monotonic() < deadline:
         QTest.qWait(10)
     assert update._worker is None
+
+
+def prepare(update):
+    update.start(release())
+    update.downloader.completed.emit(update.downloader.calls[-1][1], "a" * 64)
+    wait_for_preparation(update)
+
+
+def download_in_background(update):
+    update.start(release())
+    update._dialog.background_button.click()
+    path = update.downloader.calls[-1][1]
+    update.downloader.completed.emit(path, "a" * 64)
+    return path
 
 
 def test_source_install_explains_without_downloading(update, monkeypatch):
@@ -127,6 +143,145 @@ def test_close_progress_cancels_download(update):
     update._dialog.close()
     assert not update.is_active
     assert update.downloader.stopped == 1
+
+
+def test_background_download_hides_the_window_and_reports_progress(update):
+    update.start(release())
+    assert update.is_downloading
+    assert not update.in_background
+    dialog = update._dialog
+    dialog.background_button.click()
+
+    assert not dialog.isVisible()
+    assert update.is_downloading
+    assert update.in_background
+    assert update.downloader.stopped == 0
+    update.events.clear()
+    for received in (500, 505, 511, 520):
+        update.downloader.progress.emit(received, 1000)
+    # Told apart by whole percent, not by every chunk.
+    assert update.events == [50, 51, 52]
+    assert (update.received, update.total, update.percent) == (520, 1000, 52)
+
+    update.show_progress()
+    assert dialog.isVisible()
+    assert dialog.value() == 520
+    assert not update.in_background
+
+
+def test_background_download_waits_for_a_restart_request(update):
+    path = download_in_background(update)
+
+    assert update.is_ready
+    assert update.in_background
+    assert not update.is_downloading
+    assert update.release.version == "99.0.0"
+    assert update.events[-2:] == ["changed", "ready"]
+    assert update._dialog is None
+    # Nothing is staged yet: that would go stale while the update waits.
+    assert update._worker is None
+    assert not update._poll.isActive()
+    assert path.exists()
+    assert update.window.quit_calls == 0
+
+    update.restart()
+    assert update._dialog.isVisible()
+    assert update._dialog.background_button.isHidden()
+    assert not update.is_ready
+    wait_for_preparation(update)
+    update.test_job.ready = True
+    update._try_restart()
+    update._try_restart()
+    assert update.test_job.committed == 1
+    assert update.window.quit_calls == 1
+
+
+def test_restored_window_restarts_by_itself_again(update):
+    update.start(release())
+    update._dialog.background_button.click()
+    update.show_progress()
+    update.downloader.completed.emit(update.downloader.calls[-1][1], "a" * 64)
+    wait_for_preparation(update)
+
+    assert not update.is_ready
+    assert "ready" not in update.events
+    assert update._poll.isActive()
+
+
+@pytest.mark.parametrize("while_preparing", [True, False])
+def test_cancelling_a_requested_restart_keeps_the_download(update, monkeypatch, while_preparing):
+    path = download_in_background(update)
+    if while_preparing:
+        def slow_prepare(*_args):
+            time.sleep(.05)
+            return update.test_job
+        monkeypatch.setattr(flow, "prepare_install", slow_prepare)
+    update.restart()
+    if not while_preparing:
+        wait_for_preparation(update)
+    update.events.clear()
+    update._dialog.cancel_button.click()
+    wait_for_preparation(update)
+
+    assert update.is_ready
+    assert path.exists()
+    assert update.test_job.cancelled
+    assert not update._poll.isActive()
+    # Only a finished download is announced, not a cancelled restart.
+    assert "ready" not in update.events
+    assert update.window.quit_calls == 0
+
+    update.test_job = Job()
+    monkeypatch.setattr(flow, "prepare_install", lambda *_args: update.test_job)
+    update.restart()
+    wait_for_preparation(update)
+    update._try_restart()
+    assert update.test_job.started == 1
+
+
+def test_waiting_update_ignores_cancel_and_is_discarded_on_quit(update):
+    path = download_in_background(update)
+    update.cancel()
+    assert update.is_ready
+    assert path.exists()
+
+    update.events.clear()
+    update.stop()
+    assert not update.is_active
+    assert not path.exists()
+    assert update.test_job.started == 0
+    # The window is on its way out and has nothing to refresh.
+    assert update.events == []
+
+
+def test_background_download_can_be_cancelled_or_fail(update):
+    update.start(release())
+    update.continue_in_background()
+    update.cancel()
+    assert not update.is_active
+    assert update.events[-1] == "changed"
+    assert update.release is None
+
+    update.start(release())
+    update.continue_in_background()
+    update.downloader.failed.emit("network")
+    assert not update.is_active
+    assert not update.in_background
+    assert update.errors == ["network"]
+
+
+def test_downloads_left_by_a_killed_app_are_deleted(tmp_path):
+    flow.discard_old_downloads(tmp_path)  # Nothing there yet.
+    updates = tmp_path / "updates"
+    (updates / "download-abc").mkdir(parents=True)
+    (updates / "download-abc" / "SnipDoTranslate.exe").write_bytes(b"x")
+    (updates / "notes").mkdir()
+    (tmp_path / "download-elsewhere").mkdir()
+
+    flow.discard_old_downloads(tmp_path)
+
+    assert [path.name for path in updates.iterdir()] == ["notes"]
+    assert (tmp_path / "download-elsewhere").exists()
 
 
 def test_download_failure_keeps_app_running_and_allows_retry(update):

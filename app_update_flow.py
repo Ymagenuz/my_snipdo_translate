@@ -1,11 +1,18 @@
-"""Download progress and the handoff to the detached Windows update helper."""
+"""Download progress and the handoff to the detached Windows update helper.
+
+A download starts with a progress window. While that window is open, the app
+restarts by itself once the update is ready. Sent to the background, the
+download carries on without a window and then waits until restart() is called,
+so the app never restarts in the middle of someone's work.
+"""
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 import tempfile
 
-from PyQt6.QtCore import QObject, QThread, QTimer, Qt, pyqtSignal
-from PyQt6.QtWidgets import QApplication, QProgressDialog
+from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
+from PyQt6.QtWidgets import QApplication
 
 from app_i18n import tr
 from app_update_download import UpdateDownloader
@@ -14,7 +21,28 @@ from app_update_install import (
     install_unavailable_reason,
     prepare_install,
 )
-from ui_dialogs import style_progress_dialog
+from app_updates import ReleaseInfo
+from ui_dialogs import ProgressDialog
+
+DOWNLOAD_PREFIX = "download-"
+
+
+def discard_old_downloads(data_dir: Path) -> None:
+    """Delete downloads left behind when the app was killed, not quit.
+
+    A finished download can wait for days, so Windows may well shut down
+    before it is installed. Call only from the primary instance, before it
+    downloads anything.
+    """
+    try:
+        leftovers = [
+            path for path in (data_dir / "updates").iterdir()
+            if path.name.startswith(DOWNLOAD_PREFIX)
+        ]
+    except OSError:
+        return
+    for path in leftovers:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 class _PrepareInstall(QThread):
@@ -40,6 +68,12 @@ class _PrepareInstall(QThread):
 
 class UpdateFlow(QObject):
     failed = pyqtSignal(str)
+    # The download started, ended, moved to or from the background, or is ready.
+    changed = pyqtSignal()
+    # The downloaded share reached another whole percent.
+    progressed = pyqtSignal()
+    # A background download is verified and waits for restart().
+    ready = pyqtSignal()
 
     def __init__(self, window, *, downloader=None):
         super().__init__(window)
@@ -56,21 +90,101 @@ class UpdateFlow(QObject):
         self._worker = None
         self._job = None
         self._release = None
+        self._received = 0
+        self._total = 0
+        # The verified file and its digest, once downloaded.
+        self._verified = None
         self._active = False
+        self._background = False
+        # Downloaded in the background and waiting for restart().
+        self._waiting = False
+        # Whether the update waited before, so cancelling returns to waiting.
+        self._waited = False
         self._cancelled = False
         self._stopped = False
         self._handed_off = False
         self._helper_started = False
 
     @property
-    def is_active(self):
+    def is_active(self) -> bool:
         return self._active
 
+    @property
+    def is_downloading(self) -> bool:
+        return self._active and self._verified is None and not self._cancelled
+
+    @property
+    def is_ready(self) -> bool:
+        """Whether a background download only waits for restart()."""
+        return self._active and self._waiting
+
+    @property
+    def in_background(self) -> bool:
+        """Whether an update downloads or waits without a window of its own."""
+        return self._active and (self._background or self._waiting)
+
+    @property
+    def release(self) -> ReleaseInfo | None:
+        return self._release
+
+    @property
+    def received(self) -> int:
+        return self._received
+
+    @property
+    def total(self) -> int:
+        return self._total
+
+    @property
+    def percent(self) -> int:
+        return self._received * 100 // self._total if self._total > 0 else 0
+
     def show_progress(self):
+        if self._dialog is None:
+            return
+        self._dialog.show()
+        self._dialog.raise_()
+        self._dialog.activateWindow()
+        if self._background:
+            self._background = False
+            self.changed.emit()
+
+    def continue_in_background(self):
+        """Hide the progress window; the update then waits for restart()."""
+        if not self.is_downloading or self._background:
+            return
+        self._background = True
+        self._dialog.hide()
+        self.changed.emit()
+
+    def restart(self):
+        """Install the update that was downloaded in the background."""
+        if self._stopped or not self.is_ready:
+            return
+        self._waiting = False
+        self._open_dialog()
+        self._prepare()
+        self.changed.emit()
+
+    def _open_dialog(self):
+        dialog = ProgressDialog(
+            tr("update.progress.title", version=self._release.version),
+            tr("update.progress.checksums"),
+            cancel_text=tr("update.progress.cancel"),
+            background_text=tr("update.progress.background"),
+            parent=self.window,
+        )
+        dialog.canceled.connect(self.cancel)
+        dialog.background_requested.connect(self.continue_in_background)
+        self._dialog = dialog
+        dialog.show()
+
+    def _close_dialog(self):
         if self._dialog is not None:
-            self._dialog.show()
-            self._dialog.raise_()
-            self._dialog.activateWindow()
+            dialog, self._dialog = self._dialog, None
+            dialog.blockSignals(True)
+            dialog.close()
+            dialog.deleteLater()
 
     def start(self, release):
         if self._stopped:
@@ -85,27 +199,16 @@ class UpdateFlow(QObject):
         self._active = True
         self._cancelled = False
         self._release = release
-        dialog = QProgressDialog(
-            tr("update.progress.checksums"),
-            tr("update.progress.cancel"),
-            0,
-            0,
-            self.window,
-        )
-        dialog.setWindowTitle(tr("update.progress.title", version=release.version))
-        dialog.setWindowModality(Qt.WindowModality.NonModal)
-        dialog.setMinimumDuration(0)
-        dialog.setMinimumWidth(420)
-        style_progress_dialog(dialog)
-        dialog.setAutoClose(False)
-        dialog.setAutoReset(False)
-        dialog.canceled.connect(self.cancel)
-        self._dialog = dialog
-        dialog.show()
+        self._received = 0
+        self._total = release.size
+        self._open_dialog()
+        self.changed.emit()
         try:
             directory = self.window.app_paths.data_dir / "updates"
             directory.mkdir(parents=True, exist_ok=True)
-            self._temporary = tempfile.TemporaryDirectory(prefix="download-", dir=directory)
+            self._temporary = tempfile.TemporaryDirectory(
+                prefix=DOWNLOAD_PREFIX, dir=directory
+            )
             destination = Path(self._temporary.name) / "SnipDoTranslate.exe"
             if not self.downloader.start(release, destination) and self._active:
                 self._fail(tr("update.error.start_download"))
@@ -115,10 +218,9 @@ class UpdateFlow(QObject):
     def _progress(self, received, total):
         if not self._active or self._cancelled or self._dialog is None:
             return
-        self._dialog.setRange(0, max(total, 1))
-        # QProgressDialog resets when it reaches maximum; keep the final step
-        # for verification and helper preparation instead.
-        self._dialog.setValue(min(received, max(total - 1, 0)))
+        previous = self.percent
+        self._received, self._total = received, total
+        self._dialog.set_progress(received, max(total, 1))
         self._dialog.setLabelText(
             tr(
                 "update.progress.download",
@@ -126,13 +228,38 @@ class UpdateFlow(QObject):
                 total=total / 1048576,
             )
         )
+        if self.percent != previous:
+            self.progressed.emit()
 
     def _downloaded(self, path, digest):
         if not self._active or self._cancelled or self._stopped:
             return
-        self._dialog.setRange(0, 0)
+        self._verified = (path, digest)
+        if self._background:
+            self._wait_for_restart()
+            self.ready.emit()
+        else:
+            self._prepare()
+            self.changed.emit()
+
+    def _wait_for_restart(self):
+        """Keep only the verified file; preparing goes stale within an hour."""
+        self._poll.stop()
+        if self._job is not None:
+            self._job.cancel()
+            self._job = None
+        self._helper_started = False
+        self._cancelled = False
+        self._background = False
+        self._waiting = self._waited = True
+        self._close_dialog()
+        self.changed.emit()
+
+    def _prepare(self):
+        self._dialog.set_busy()
+        self._dialog.background_button.hide()
         self._dialog.setLabelText(tr("update.progress.verified"))
-        worker = _PrepareInstall(path, digest, self._release.version, self)
+        worker = _PrepareInstall(*self._verified, self._release.version, self)
         self._worker = worker
         worker.finished.connect(self._prepared)
         worker.start()
@@ -145,7 +272,7 @@ class UpdateFlow(QObject):
         error = worker.error
         worker.deleteLater()
         if self._cancelled or self._stopped:
-            self._reset()
+            self._discard()
         elif error:
             self._fail(error)
         else:
@@ -178,7 +305,7 @@ class UpdateFlow(QObject):
             self._job.commit()
             self._handed_off = True
             self._poll.stop()
-            self._dialog.setCancelButton(None)
+            self._dialog.cancel_button.hide()
             self._dialog.setLabelText(tr("update.progress.installing"))
             self.window.quit_app()
         except (UpdateInstallError, OSError, ValueError, RuntimeError):
@@ -186,7 +313,8 @@ class UpdateFlow(QObject):
             self._fail(tr("update.error.launch"))
 
     def cancel(self):
-        if self._handed_off:
+        """Stop the download, or only the restart if the update waited for one."""
+        if self._handed_off or self.is_ready:
             return
         self._cancelled = True
         self.downloader.stop()
@@ -197,6 +325,12 @@ class UpdateFlow(QObject):
             # hide immediately, but cancellation must not delete files in use.
             if self._dialog is not None:
                 self._dialog.hide()
+        else:
+            self._discard()
+
+    def _discard(self):
+        if self._waited and not self._stopped:
+            self._wait_for_restart()
         else:
             self._reset()
 
@@ -228,11 +362,13 @@ class UpdateFlow(QObject):
             except OSError:
                 pass
             self._temporary = None
-        if self._dialog is not None:
-            dialog, self._dialog = self._dialog, None
-            dialog.blockSignals(True)
-            dialog.close()
-            dialog.deleteLater()
+        self._close_dialog()
+        was_active = self._active
         self._release = None
+        self._received = self._total = 0
+        self._verified = None
         self._active = False
+        self._background = self._waiting = self._waited = False
         self._helper_started = False
+        if was_active and not self._stopped:
+            self.changed.emit()

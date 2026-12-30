@@ -42,6 +42,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
+    QPushButton,
     QScrollBar,
     QStyle,
     QStyledItemDelegate,
@@ -708,6 +709,57 @@ class ModernCheckBox(QCheckBox):
                 and option.state & QStyle.StateFlag.State_KeyboardFocusChange
             ),
         )
+        painter.end()
+
+
+class ProgressRingButton(QPushButton):
+    """An icon button that can show how far something has got as a ring.
+
+    While the ring shows, the button carries the property ringed="true", so a
+    style sheet can drop the frame that would sit around it.
+    """
+
+    RING_WIDTH = 2.0
+    TRACK_COLOR = QColor("#DCE5F8")
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._progress: float | None = None
+
+    def progress(self) -> float | None:
+        return self._progress
+
+    def set_progress(self, progress: float | None) -> None:
+        """Show the ring filled from 0 to 1, or remove it with None."""
+        if progress is not None:
+            progress = min(max(progress, 0.0), 1.0)
+        if progress == self._progress:
+            return
+        toggled = (progress is None) != (self._progress is None)
+        self._progress = progress
+        if toggled:
+            self.setProperty("ringed", progress is not None)
+            self.style().unpolish(self)
+            self.style().polish(self)
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self._progress is None:
+            return
+        side = min(self.width(), self.height()) - self.RING_WIDTH - 2
+        ring = QRectF(0, 0, side, side)
+        ring.moveCenter(QRectF(self.rect()).center())
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(self.TRACK_COLOR, self.RING_WIDTH))
+        painter.drawEllipse(ring)
+        if self._progress > 0:
+            pen = QPen(ACCENT, self.RING_WIDTH)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            # From the top, clockwise, in sixteenths of a degree.
+            painter.drawArc(ring, 90 * 16, -round(self._progress * 360 * 16))
         painter.end()
 
 

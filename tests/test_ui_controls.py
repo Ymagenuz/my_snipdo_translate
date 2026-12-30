@@ -787,3 +787,35 @@ def test_no_scroll_light_shows_while_everything_fits(filled_bar, motion_on, wait
     wait_until(lambda: bar._strength.value == 1.0)
 
     assert _lit_rows(bar) == []
+
+
+def test_progress_ring_fills_clockwise_from_the_top(qapp):
+    button = ui_controls.ProgressRingButton()
+    button.setStyleSheet("QPushButton { background: #FFFFFF; border: none; }")
+    button.setFixedSize(32, 32)
+    # On the ring's right, bottom and left; its radius is 14.
+    points = {"right": (29, 16), "bottom": (16, 29), "left": (2, 16)}
+
+    def filled():
+        image = button.grab().toImage()
+        ratio = image.devicePixelRatio()
+        return [
+            name for name, (x, y) in points.items()
+            if (color := image.pixelColor(round(x * ratio), round(y * ratio))).blue()
+            > color.red() + 100
+        ]
+
+    assert button.progress() is None
+    assert filled() == []
+    button.set_progress(0.35)
+    assert button.property("ringed") is True
+    assert filled() == ["right"]
+    button.set_progress(0.6)
+    assert filled() == ["right", "bottom"]
+    button.set_progress(7)
+    assert button.progress() == 1.0
+    assert filled() == ["right", "bottom", "left"]
+    button.set_progress(None)
+    assert button.property("ringed") is False
+    assert filled() == []
+    button.deleteLater()

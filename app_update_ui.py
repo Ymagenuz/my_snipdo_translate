@@ -13,13 +13,14 @@ import tempfile
 import time
 from pathlib import Path
 
+from PyQt6 import sip
 from PyQt6.QtCore import QObject, QTimer, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import QMessageBox
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from app_i18n import tr
 from app_updates import ReleaseInfo, UpdateChecker, is_newer_version
-from app_update_flow import UpdateFlow
+from app_update_flow import UpdateFlow, discard_old_downloads
 from ui_dialogs import style_message_box
 
 
@@ -52,9 +53,13 @@ def load_update_state(path: Path) -> tuple[float, str]:
 
 
 class UpdateNotifications(QObject):
-    # Emitted whenever available_release, is_checking, is_installing or
-    # last_result may have changed.
+    # Emitted whenever available_release, is_checking, last_result or the
+    # updater's state may have changed.
     changed = pyqtSignal()
+    # The updater downloaded another percent.
+    progressed = pyqtSignal()
+    # An update downloaded in the background waits for a restart.
+    ready = pyqtSignal()
 
     def __init__(self, window, *, checker=None, updater=None, clock=time.time):
         super().__init__(window)
@@ -62,6 +67,9 @@ class UpdateNotifications(QObject):
         self.checker = checker if checker is not None else UpdateChecker(self)
         self.updater = updater if updater is not None else UpdateFlow(window)
         self.updater.failed.connect(self._install_failed)
+        self.updater.changed.connect(self.changed)
+        self.updater.progressed.connect(self.progressed)
+        self.updater.ready.connect(self.ready)
         self._clock = clock
         self._path = window.app_paths.data_dir / STATE_FILE_NAME
         self._last_check, self._found_version = load_update_state(self._path)
@@ -90,6 +98,7 @@ class UpdateNotifications(QObject):
     def start(self) -> None:
         """Call only for the primary GUI instance, after startup succeeds."""
         if not self._stopped and not self._schedule.isActive():
+            discard_old_downloads(self._path.parent)
             self._schedule.start(5000)
 
     def stop(self) -> None:
@@ -97,8 +106,7 @@ class UpdateNotifications(QObject):
         self._schedule.stop()
         self.checker.stop()
         self.updater.stop()
-        if self._status_dialog is not None:
-            self._status_dialog.close()
+        self._close_status()
 
     def _save_state(self) -> None:
         temporary_path = None
@@ -146,7 +154,10 @@ class UpdateNotifications(QObject):
 
     def _begin_check(self, *, manual: bool) -> None:
         if self.updater.is_active:
-            if manual:
+            if not manual:
+                # An update can wait for a restart for days; keep checking after.
+                self._schedule.start(CHECK_INTERVAL_SECONDS * 1000)
+            elif not self.updater.in_background:
                 self.updater.show_progress()
             return
         self._manual_requested = self._manual_requested or manual
@@ -185,7 +196,6 @@ class UpdateNotifications(QObject):
         """Download and install release; only ever called after the user asks."""
         if not self._stopped:
             self.updater.start(release)
-            self.changed.emit()
 
     def open_release_page(self, release: ReleaseInfo) -> bool:
         return bool(QDesktopServices.openUrl(QUrl(release.url)))
@@ -194,10 +204,17 @@ class UpdateNotifications(QObject):
         self._show_status(message)
         self.changed.emit()
 
+    def _close_status(self) -> None:
+        # It may have been deleted along with the dialog it belonged to.
+        dialog, self._status_dialog = self._status_dialog, None
+        if dialog is not None and not sip.isdeleted(dialog):
+            dialog.close()
+
     def _show_status(self, message: str) -> None:
-        if self._status_dialog is not None:
-            self._status_dialog.close()
-        dialog = QMessageBox(self.window)
+        self._close_status()
+        # A download can fail while Settings is open, which would block a
+        # message box that belongs to the main window.
+        dialog = QMessageBox(QApplication.activeModalWidget() or self.window)
         dialog.setWindowTitle(tr("update.status.title"))
         dialog.setTextFormat(Qt.TextFormat.PlainText)
         dialog.setText(message)

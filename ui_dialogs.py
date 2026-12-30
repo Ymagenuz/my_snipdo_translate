@@ -7,17 +7,20 @@ wide enough for their titles.
 """
 from __future__ import annotations
 
-from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QGuiApplication, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QDialog,
+    QHBoxLayout,
     QInputDialog,
+    QLabel,
     QLineEdit,
     QMessageBox,
     QProgressBar,
-    QProgressDialog,
+    QPushButton,
     QSizePolicy,
     QSpacerItem,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -26,6 +29,20 @@ from PyQt6.QtWidgets import (
 MESSAGE_MIN_WIDTH = 360
 
 WARNING_COLOR = QColor("#E6A23C")
+
+PROGRESS_BAR_STYLE = """
+    QProgressBar {
+        background-color: #EBEEF5;
+        border: none;
+        border-radius: 3px;
+        min-height: 6px;
+        max-height: 6px;
+    }
+    QProgressBar::chunk {
+        background-color: #2F62D6;
+        border-radius: 3px;
+    }
+"""
 
 # The main window's buttons: grey, with the default one tinted blue like
 # Translate.
@@ -69,7 +86,7 @@ BUTTON_STYLE = """
 """
 
 DIALOG_STYLE = BUTTON_STYLE + """
-    QMessageBox, QInputDialog, QProgressDialog {
+    QMessageBox, QInputDialog, ProgressDialog {
         background-color: #FFFFFF;
     }
     QLabel {
@@ -91,18 +108,7 @@ DIALOG_STYLE = BUTTON_STYLE + """
     QLineEdit:focus {
         border-color: #2F62D6;
     }
-    QProgressBar {
-        background-color: #EBEEF5;
-        border: none;
-        border-radius: 3px;
-        min-height: 6px;
-        max-height: 6px;
-    }
-    QProgressBar::chunk {
-        background-color: #2F62D6;
-        border-radius: 3px;
-    }
-"""
+""" + PROGRESS_BAR_STYLE
 
 
 def fit_message_box(box: QMessageBox, min_width: int = MESSAGE_MIN_WIDTH) -> None:
@@ -191,11 +197,97 @@ def ask_text(
     return text, accepted
 
 
-def style_progress_dialog(dialog: QProgressDialog) -> None:
-    """A slim accent progress bar without the percentage, and the app's buttons."""
-    minimum, maximum = dialog.minimum(), dialog.maximum()
-    bar = QProgressBar(dialog)
-    bar.setTextVisible(False)
-    dialog.setBar(bar)
-    dialog.setRange(minimum, maximum)
-    dialog.setStyleSheet(DIALOG_STYLE)
+class ProgressDialog(QDialog):
+    """A message over a slim accent progress bar, with room for two buttons.
+
+    QProgressDialog places its one Cancel button by hand, so there is nowhere
+    to put a second one that sends the work to the background.
+    """
+
+    WIDTH = 440
+    TEXT_LINES = 3
+
+    # The Cancel button, Esc or the window's Close button.
+    canceled = pyqtSignal()
+    background_requested = pyqtSignal()
+
+    def __init__(
+        self,
+        title: str,
+        text: str,
+        *,
+        cancel_text: str,
+        background_text: str,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setWindowModality(Qt.WindowModality.NonModal)
+        self.setStyleSheet(DIALOG_STYLE)
+        self.setFixedWidth(self.WIDTH)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(12)
+        self._label = QLabel()
+        self._label.setTextFormat(Qt.TextFormat.PlainText)
+        self._label.setWordWrap(True)
+        self._label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+        )
+        layout.addWidget(self._label)
+        # The text changes between one and three lines as the work goes on;
+        # the window keeps its height rather than jumping with it. Measured
+        # inside the dialog, whose style sheet sets the font.
+        self._label.ensurePolished()
+        self._label.setMinimumHeight(
+            self._label.fontMetrics().lineSpacing() * self.TEXT_LINES
+        )
+        self.setLabelText(text)
+        self._bar = QProgressBar()
+        self._bar.setTextVisible(False)
+        self._bar.setRange(0, 0)
+        layout.addWidget(self._bar)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addStretch(1)
+        self.background_button = QPushButton(background_text)
+        self.background_button.setDefault(True)
+        self.background_button.clicked.connect(self._request_background)
+        buttons.addWidget(self.background_button)
+        self.cancel_button = QPushButton(cancel_text)
+        self.cancel_button.setAutoDefault(False)
+        self.cancel_button.clicked.connect(self.reject)
+        buttons.addWidget(self.cancel_button)
+        layout.addLayout(buttons)
+
+    def _request_background(self, _checked: bool = False) -> None:
+        self.background_requested.emit()
+
+    def labelText(self) -> str:
+        return self._label.text()
+
+    def setLabelText(self, text: str) -> None:
+        self._label.setText(text)
+        margins = self.layout().contentsMargins()
+        needed = self._label.heightForWidth(
+            self.WIDTH - margins.left() - margins.right()
+        )
+        # A longer text makes the window taller instead of being cut off.
+        if needed > self._label.minimumHeight():
+            self._label.setMinimumHeight(needed)
+
+    def value(self) -> int:
+        return self._bar.value()
+
+    def set_progress(self, value: int, maximum: int) -> None:
+        self._bar.setRange(0, maximum)
+        self._bar.setValue(value)
+
+    def set_busy(self) -> None:
+        """Show that work goes on without saying how far it is."""
+        self._bar.setRange(0, 0)
+
+    def reject(self) -> None:
+        # QDialog also ends up here when its window is closed or Esc is pressed.
+        super().reject()
+        self.canceled.emit()

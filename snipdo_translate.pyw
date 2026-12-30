@@ -142,6 +142,7 @@ from ui_controls import (
     DropdownComboBox,
     ModernCheckBox,
     NoWheelComboBox,
+    ProgressRingButton,
     WrappedLabel,
     keep_scroll_position,
     style_popup_list,
@@ -151,7 +152,7 @@ from ui_controls import (
     use_modern_scroll_bar,
     use_modern_tooltips,
 )
-from ui_dialogs import BUTTON_STYLE, ask_text, show_warning
+from ui_dialogs import BUTTON_STYLE, PROGRESS_BAR_STYLE, ask_text, show_warning
 from ui_history import HistoryPanel, history_time_label
 from ui_links import LinkOpener, opens_link, style_links
 from ui_model_providers import ModelProviders
@@ -183,7 +184,7 @@ from window_placement import (
 
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QTextEdit,
-    QPushButton, QLabel, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect,
+    QProgressBar, QPushButton, QLabel, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect,
     QHBoxLayout, QSystemTrayIcon, QMenu, QLineEdit,
     QComboBox, QDialog, QFormLayout,
     QDialogButtonBox, QCompleter, QListWidget, QStackedWidget,
@@ -593,9 +594,40 @@ def create_update_icon() -> QIcon:
     arrow.lineTo(4, 20)
     arrow.lineTo(20, 20)
     arrow.lineTo(20, 15)
+    return _stroked_icon(arrow, QColor("#2F62D6"), 2.4)
 
-    pen = QPen(QColor("#2F62D6"))
-    pen.setWidthF(2.4)
+
+def create_install_icon() -> QIcon:
+    """Draw the teal icon shown while a downloaded update waits to be installed.
+
+    An arrow going down into a computer screen: circular arrows read as "retry".
+    """
+    screen = QPainterPath()
+    # The top edge is open where the arrow comes in.
+    screen.moveTo(7.5, 5)
+    screen.lineTo(4.5, 5)
+    screen.quadTo(3, 5, 3, 6.5)
+    screen.lineTo(3, 15.5)
+    screen.quadTo(3, 17, 4.5, 17)
+    screen.lineTo(19.5, 17)
+    screen.quadTo(21, 17, 21, 15.5)
+    screen.lineTo(21, 6.5)
+    screen.quadTo(21, 5, 19.5, 5)
+    screen.lineTo(16.5, 5)
+    screen.moveTo(8, 21)
+    screen.lineTo(16, 21)
+    screen.moveTo(12, 2.5)
+    screen.lineTo(12, 12.5)
+    screen.moveTo(8.5, 9.5)
+    screen.lineTo(12, 13)
+    screen.lineTo(15.5, 9.5)
+    return _stroked_icon(screen, QColor("#0E9A8B"), 2)
+
+
+def _stroked_icon(path: QPainterPath, color: QColor, width: float) -> QIcon:
+    """Draw a path laid out on a 24 x 24 grid as a line icon."""
+    pen = QPen(color)
+    pen.setWidthF(width)
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     icon = QIcon()
@@ -605,10 +637,35 @@ def create_update_icon() -> QIcon:
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.scale(size / 24, size / 24)
-        painter.strokePath(arrow, pen)
+        painter.strokePath(path, pen)
         painter.end()
         icon.addPixmap(pixmap)
     return icon
+
+
+def settings_tooltip(settings: AppSettings, status: str, updates) -> str:
+    """What the Settings button does, under any news about an update."""
+    lines = [
+        tr("main.settings_tooltip", shortcut=shortcut_label(settings.shortcut)),
+        status,
+    ]
+    if updates is not None:
+        updater = updates.updater
+        if updater.is_downloading:
+            lines.insert(0, tr(
+                "main.update_downloading_tooltip",
+                version=updater.release.version,
+                percent=updater.percent,
+            ))
+        elif updater.is_ready:
+            lines.insert(0, tr(
+                "main.update_ready_tooltip", version=updater.release.version
+            ))
+        elif updates.available_release is not None:
+            lines.insert(0, tr(
+                "main.update_tooltip", version=updates.available_release.version
+            ))
+    return "\n".join(lines)
 
 
 def render_card_shadow(size: QSize, dpr: float) -> tuple[QPixmap, QPoint]:
@@ -2244,6 +2301,9 @@ class SettingsDialog(QDialog):
         self._updates = updates
         # Set when the user picks Update and restart; installed after saving.
         self.requested_update = None
+        # The updater method behind Restart now or Show progress window. Both
+        # need Settings closed: it blocks other windows and holds up a restart.
+        self.requested_update_action = None
         self._initial_api_provider = settings.api_provider
         self._api_key_configured = api_key_configured
         self._environment_key_active = environment_key_active
@@ -2632,11 +2692,16 @@ class SettingsDialog(QDialog):
             self.update_status_label.setStyleSheet("color: #303133; font-size: 13px;")
             status_row.addWidget(self.update_status_label, 1)
             card_layout.addLayout(status_row)
+            self.update_progress_bar = QProgressBar()
+            self.update_progress_bar.setTextVisible(False)
+            self.update_progress_bar.setRange(0, 100)
+            self.update_progress_bar.setStyleSheet(PROGRESS_BAR_STYLE)
+            card_layout.addWidget(self.update_progress_bar)
 
             update_buttons = QHBoxLayout()
             update_buttons.setSpacing(8)
             self.install_update_button = QPushButton(tr("update.button.install"))
-            self.install_update_button.setStyleSheet("""
+            primary_style = """
                 QPushButton {
                     background-color: #EAF1FE;
                     color: #2F62D6;
@@ -2653,8 +2718,22 @@ class SettingsDialog(QDialog):
                 QPushButton:pressed {
                     background-color: #D3E1FC;
                 }
-            """)
+            """
+            self.install_update_button.setStyleSheet(primary_style)
             self.install_update_button.clicked.connect(self._install_update)
+            self.restart_update_button = QPushButton(tr("update.button.restart"))
+            self.restart_update_button.setStyleSheet(primary_style)
+            self.restart_update_button.clicked.connect(
+                lambda _checked=False: self._close_for_update(updates.updater.restart)
+            )
+            self.show_progress_button = QPushButton(tr("update.button.show_progress"))
+            self.show_progress_button.clicked.connect(
+                lambda _checked=False: self._close_for_update(updates.updater.show_progress)
+            )
+            self.cancel_download_button = QPushButton(tr("update.button.cancel_download"))
+            self.cancel_download_button.clicked.connect(
+                lambda _checked=False: updates.updater.cancel()
+            )
             self.release_notes_button = QPushButton(tr("update.button.release_notes"))
             self.release_notes_button.clicked.connect(self._open_release_notes)
             self.check_updates_button = QPushButton(tr("update.button.check"))
@@ -2681,12 +2760,20 @@ class SettingsDialog(QDialog):
                     border-color: #EBEEF5;
                 }
             """
-            self.release_notes_button.setStyleSheet(secondary_style)
-            self.check_updates_button.setStyleSheet(secondary_style)
             for button in (
-                self.install_update_button,
                 self.release_notes_button,
                 self.check_updates_button,
+                self.show_progress_button,
+                self.cancel_download_button,
+            ):
+                button.setStyleSheet(secondary_style)
+            for button in (
+                self.install_update_button,
+                self.restart_update_button,
+                self.release_notes_button,
+                self.check_updates_button,
+                self.show_progress_button,
+                self.cancel_download_button,
             ):
                 button.setAutoDefault(False)
                 button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2732,6 +2819,7 @@ class SettingsDialog(QDialog):
         self._show_changelog()
         if updates is not None:
             updates.changed.connect(self._refresh_update_section)
+            updates.progressed.connect(self._refresh_download_progress)
             self._refresh_update_section()
 
     def _add_page(
@@ -2779,8 +2867,14 @@ class SettingsDialog(QDialog):
 
     def _refresh_update_section(self) -> None:
         updates = self._updates
+        updater = updates.updater
         release = updates.available_release
-        if updates.is_installing:
+        if updater.is_downloading:
+            text, color = self._download_progress_text(), "#E6A23C"
+        elif updater.is_ready:
+            text = tr("update.about.ready", version=updater.release.version)
+            color = "#0E9A8B"
+        elif updates.is_installing:
             text, color = tr("update.about.installing"), "#E6A23C"
         elif updates.is_checking:
             text, color = tr("update.about.checking"), "#E6A23C"
@@ -2800,12 +2894,34 @@ class SettingsDialog(QDialog):
         self.install_update_button.setVisible(
             release is not None and not updates.is_installing
         )
-        self.release_notes_button.setVisible(release is not None)
-        self.check_updates_button.setEnabled(
-            not updates.is_checking and not updates.is_installing
+        self.release_notes_button.setVisible(
+            release is not None and not updates.is_installing
         )
+        self.check_updates_button.setVisible(not updates.is_installing)
+        self.check_updates_button.setEnabled(not updates.is_checking)
+        self.update_progress_bar.setVisible(updater.is_downloading)
+        self.update_progress_bar.setValue(updater.percent)
+        self.restart_update_button.setVisible(updater.is_ready)
+        self.show_progress_button.setVisible(
+            updater.is_downloading and updater.in_background
+        )
+        self.cancel_download_button.setVisible(updater.is_downloading)
         if release != self._changelog_release:
             self._show_changelog()
+
+    def _download_progress_text(self) -> str:
+        updater = self._updates.updater
+        return tr(
+            "update.about.downloading",
+            version=updater.release.version,
+            received=updater.received / 1048576,
+            total=updater.total / 1048576,
+        )
+
+    def _refresh_download_progress(self) -> None:
+        if self._updates.updater.is_downloading:
+            self.update_status_label.setText(self._download_progress_text())
+            self.update_progress_bar.setValue(self._updates.updater.percent)
 
     def _show_changelog(self) -> None:
         release = self._updates.available_release if self._updates is not None else None
@@ -2829,6 +2945,14 @@ class SettingsDialog(QDialog):
         # Saves like the Save button, so changes made first aren't lost.
         self.requested_update = release
         self.accept()
+
+    def _close_for_update(self, action) -> None:
+        """Save and close Settings, then let the main window run action."""
+        self.requested_update_action = action
+        self.accept()
+
+    def show_about_page(self) -> None:
+        self.page_list.setCurrentRow(self._about_page)
 
     def _open_release_notes(self) -> None:
         release = self._updates.available_release
@@ -3141,6 +3265,7 @@ class SettingsDialog(QDialog):
             # Only API fields can be invalid; show them where they are fixed.
             self._show_api_error(str(exc))
             self.requested_update = None
+            self.requested_update_action = None
             return
         super().accept()
 
@@ -3158,6 +3283,7 @@ class SettingsDialog(QDialog):
         if self._updates is not None:
             try:
                 self._updates.changed.disconnect(self._refresh_update_section)
+                self._updates.progressed.disconnect(self._refresh_download_progress)
             except TypeError:
                 pass  # Already disconnected by an earlier done().
         super().done(result)
@@ -4400,6 +4526,10 @@ class TranslationWindow(QWidget):
         self.setup_result_format()
         self.update_notifications = UpdateNotifications(self)
         self.update_notifications.changed.connect(self.refresh_update_indicator)
+        self.update_notifications.progressed.connect(self.refresh_update_progress)
+        self.update_notifications.ready.connect(self.notify_update_ready)
+        # Whether clicking the latest notification leads to the About page.
+        self._tray_message_opens_update = False
         self.setup_tray_icon()
         self.setup_translation_shortcut()
         self.apply_manual_mode_ui()
@@ -4500,26 +4630,67 @@ class TranslationWindow(QWidget):
         """Check now and show the outcome on the About page, never in a pop-up."""
         updates = self.update_notifications
         updates.check_manually()
-        # While an update downloads, the check shows its progress instead.
-        if not updates.is_installing:
+        # While the progress window is open, the check shows that instead.
+        if not updates.is_installing or updates.updater.in_background:
             self.show_settings(page="about")
 
     def refresh_update_indicator(self):
-        """Swap the Settings gear for a blue download icon while an update waits."""
-        release = self.update_notifications.available_release
-        self.btn_settings.setIcon(
-            self._update_icon if release is not None else self._settings_icon
-        )
-        self.btn_settings.setAccessibleName(
-            tr("main.settings_update", version=release.version)
-            if release is not None else tr("main.settings")
-        )
+        """Swap the Settings gear for a blue download icon while an update waits.
+
+        A ring around that icon fills as the update downloads. Once it only
+        needs a restart, a teal install icon takes its place.
+        """
+        updates = self.update_notifications
+        updater = updates.updater
+        if updater.is_ready:
+            icon = self._install_icon
+            name = tr("main.settings_update_ready", version=updater.release.version)
+        elif updater.is_downloading:
+            icon = self._update_icon
+            name = tr(
+                "main.settings_update_downloading", version=updater.release.version
+            )
+        elif updates.available_release is not None:
+            icon = self._update_icon
+            name = tr(
+                "main.settings_update", version=updates.available_release.version
+            )
+        else:
+            icon, name = self._settings_icon, tr("main.settings")
+        self.btn_settings.setIcon(icon)
+        self.btn_settings.setAccessibleName(name)
+        self.refresh_update_progress()
         self.refresh_shortcut_status()
 
+    def refresh_update_progress(self):
+        updates = self.update_notifications
+        updater = updates.updater
+        self.btn_settings.set_progress(
+            updater.percent / 100 if updater.is_downloading else None
+        )
+        self.btn_settings.setToolTip(
+            settings_tooltip(self.app_settings, self._base_tray_tooltip, updates)
+        )
+        self.refresh_tray_tooltip()
+
+    def notify_update_ready(self):
+        """Say that an update downloaded in the background waits for a restart."""
+        self._tray_message_opens_update = True
+        self.tray_icon.showMessage(
+            tr(
+                "update.ready.title",
+                version=self.update_notifications.updater.release.version,
+            ),
+            tr("update.ready.text"),
+            QSystemTrayIcon.MessageIcon.Information,
+            10000,
+        )
+
     def on_settings_button_clicked(self):
-        # With an update waiting, the download icon leads straight to it.
+        # With an update waiting, the icon leads straight to it.
+        updates = self.update_notifications
         self.show_settings(
-            page="about" if self.update_notifications.available_release else ""
+            page="about" if updates.available_release or updates.is_installing else ""
         )
 
     def refresh_notification_visuals(self):
@@ -4536,8 +4707,21 @@ class TranslationWindow(QWidget):
         app = QApplication.instance()
         if app is not None:
             app.setWindowIcon(icon)
+        self.refresh_tray_tooltip()
 
+    def refresh_tray_tooltip(self):
+        if not hasattr(self, "tray_icon"):
+            return
         tooltip = self._base_tray_tooltip
+        updater = self.update_notifications.updater
+        if updater.is_downloading:
+            tooltip += tr(
+                "tray.update_downloading",
+                version=updater.release.version,
+                percent=updater.percent,
+            )
+        elif updater.is_ready:
+            tooltip += tr("tray.update_ready", version=updater.release.version)
         if self.translation_unread:
             tooltip += tr("tray.unread")
         self.tray_icon.setToolTip(tooltip)
@@ -4568,6 +4752,7 @@ class TranslationWindow(QWidget):
         self.set_translation_unread(True)
         if not self.app_settings.completion_notifications:
             return True
+        self._tray_message_opens_update = False
         try:
             self.tray_icon.showMessage(
                 tr("notify.translation_finished"),
@@ -4694,18 +4879,13 @@ class TranslationWindow(QWidget):
                 not self.app_settings.enabled
             )
         if hasattr(self, "btn_settings"):
-            button_tooltip = (
-                tr("main.settings_tooltip", shortcut=shortcut_label(self.app_settings.shortcut))
-                + f"\n{tooltip}"
-            )
-            updates = getattr(self, "update_notifications", None)
-            release = updates.available_release if updates is not None else None
-            if release is not None:
-                button_tooltip = (
-                    tr("main.update_tooltip", version=release.version)
-                    + f"\n{button_tooltip}"
+            self.btn_settings.setToolTip(
+                settings_tooltip(
+                    self.app_settings,
+                    tooltip,
+                    getattr(self, "update_notifications", None),
                 )
-            self.btn_settings.setToolTip(button_tooltip)
+            )
         if hasattr(self, "show_window_action"):
             self.show_window_action.setText(
                 tr("tray.show_window_with_shortcut", shortcut=shortcut_label(show_binding))
@@ -4837,6 +5017,7 @@ class TranslationWindow(QWidget):
                 self._finish_selection_capture()
                 return
             if time.monotonic() >= self._selection_release_deadline:
+                self._tray_message_opens_update = False
                 self.tray_icon.showMessage(
                     APP_DISPLAY_NAME,
                     tr("notify.release_shortcut"),
@@ -4936,6 +5117,7 @@ class TranslationWindow(QWidget):
 
             if not selected_text:
                 log("[Shortcut] no selected text captured")
+                self._tray_message_opens_update = False
                 self.tray_icon.showMessage(
                     APP_DISPLAY_NAME,
                     tr("notify.no_selection"),
@@ -4963,9 +5145,24 @@ class TranslationWindow(QWidget):
                 self.show_manual_window()
 
     def on_tray_message_clicked(self):
+        if getattr(self, "_tray_message_opens_update", False):
+            log("[Notification] update ready clicked")
+            self.show_update_ready()
+            return
         log("[Notification] translation completion clicked")
         self.force_show_window()
         self.clear_translation_unread()
+
+    def show_update_ready(self):
+        """Open the About page, in the Settings window that is open if there is one."""
+        dialog = QApplication.activeModalWidget()
+        if dialog is None:
+            self.show_settings(page="about")
+            return
+        if isinstance(dialog, SettingsDialog):
+            dialog.show_about_page()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def on_show_window_shortcut_triggered(self):
         log("[Shortcut] show window triggered")
@@ -5040,6 +5237,8 @@ class TranslationWindow(QWidget):
         # Settings is closed by now, so the progress window stays usable.
         if dialog.requested_update is not None:
             self.update_notifications.install(dialog.requested_update)
+        elif dialog.requested_update_action is not None:
+            dialog.requested_update_action()
 
     def toggle_global_translation(self):
         candidate = replace(
@@ -5547,7 +5746,8 @@ class TranslationWindow(QWidget):
 
         self._settings_icon = create_settings_icon()
         self._update_icon = create_update_icon()
-        self.btn_settings = QPushButton()
+        self._install_icon = create_install_icon()
+        self.btn_settings = ProgressRingButton()
         self.btn_settings.setIcon(self._settings_icon)
         self.btn_settings.setIconSize(QSize(20, 20))
         self.btn_settings.setFixedSize(32, 32)
@@ -5569,6 +5769,10 @@ class TranslationWindow(QWidget):
             QPushButton:hover {
                 color: #2F62D6;
                 border-color: #CFDDFB;
+            }
+            QPushButton[ringed="true"] {
+                background-color: transparent;
+                border-color: transparent;
             }
         """)
         self.btn_settings.clicked.connect(

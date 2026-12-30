@@ -2,6 +2,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from PyQt6 import sip
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication, QMessageBox, QWidget
 
@@ -41,10 +42,14 @@ class FakeChecker(QObject):
 
 class FakeUpdater(QObject):
     failed = pyqtSignal(str)
+    changed = pyqtSignal()
+    progressed = pyqtSignal()
+    ready = pyqtSignal()
 
     def __init__(self):
         super().__init__()
         self.is_active = False
+        self.in_background = False
         self.releases = []
         self.shown = 0
         self.stopped = False
@@ -52,6 +57,7 @@ class FakeUpdater(QObject):
     def start(self, value):
         self.releases.append(value)
         self.is_active = True
+        self.changed.emit()
 
     def show_progress(self):
         self.shown += 1
@@ -241,6 +247,63 @@ def test_manual_check_during_download_reuses_progress_without_another_check(noti
     assert checker.calls == 0
     controller.stop()
     assert controller.updater.stopped
+
+
+def test_check_leaves_a_background_download_without_its_window(notifications):
+    controller, checker, _clock = notifications
+    controller.updater.is_active = controller.updater.in_background = True
+    controller.check_manually()
+    assert controller.updater.shown == 0
+    assert checker.calls == 0
+
+
+def test_automatic_checks_go_on_after_an_update_waited_for_days(notifications):
+    controller, checker, _clock = notifications
+    controller.updater.is_active = controller.updater.in_background = True
+    controller._check_automatically()
+    assert checker.calls == 0
+    assert controller._schedule.isActive()
+    assert controller._schedule.interval() == 6 * 60 * 60 * 1000
+
+    controller.updater.is_active = controller.updater.in_background = False
+    controller._check_automatically()
+    assert checker.calls == 1
+
+
+def test_updater_news_is_passed_on(notifications):
+    controller, _checker, _clock = notifications
+    events = []
+    controller.progressed.connect(lambda: events.append("progressed"))
+    controller.ready.connect(lambda: events.append("ready"))
+    controller.updater.changed.emit()
+    controller.updater.progressed.emit()
+    controller.updater.ready.emit()
+    assert controller.changes == [None]
+    assert events == ["progressed", "ready"]
+
+
+def test_startup_deletes_downloads_left_behind(notifications):
+    controller, _checker, _clock = notifications
+    leftover = controller.window.app_paths.data_dir / "updates" / "download-old"
+    leftover.mkdir(parents=True)
+    controller.start()
+    assert not leftover.exists()
+
+
+def test_install_error_belongs_to_the_dialog_that_would_block_it(notifications, monkeypatch):
+    controller, _checker, _clock = notifications
+    settings = QWidget(controller.window)
+    monkeypatch.setattr(
+        ui, "QApplication", SimpleNamespace(activeModalWidget=lambda: settings)
+    )
+    controller.updater.failed.emit("Download failed.")
+    assert controller._status_dialog.parent() is settings
+
+    # Its box is deleted with it, which must not break the next message.
+    sip.delete(settings)
+    monkeypatch.setattr(ui, "QApplication", SimpleNamespace(activeModalWidget=lambda: None))
+    controller.updater.failed.emit("Download failed again.")
+    assert controller._status_dialog.parent() is controller.window
 
 
 def test_install_error_is_shown_and_can_be_retried(notifications):

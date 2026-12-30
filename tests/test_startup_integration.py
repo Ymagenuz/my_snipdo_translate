@@ -108,6 +108,7 @@ class _SettingsHarness:
         self.read_error = False
         self.write_error = False
         self.requested_update = None
+        self.requested_update_action = None
 
         def read_registration():
             self.events.append("registry-read")
@@ -145,6 +146,7 @@ class _SettingsHarness:
                     self.requested if options["startup_available"] else None
                 ),
                 requested_update=self.requested_update,
+                requested_update_action=self.requested_update_action,
             )
 
         def apply_settings(settings, api_key):
@@ -261,6 +263,17 @@ def test_update_from_about_page_installs_after_settings_are_saved(settings):
     assert settings.events.index("translate-resume") < settings.events.index(
         ("install", "release-12.9.0")
     )
+
+
+def test_restart_from_about_page_waits_until_settings_are_saved(settings):
+    settings.requested_update_action = lambda: settings.events.append("restart")
+    settings.open_settings(page="about")
+    assert settings.events.index("apply-settings") < settings.events.index("restart")
+
+    settings.events.clear()
+    settings.apply_success = False
+    settings.open_settings(page="about")
+    assert "restart" not in settings.events
 
 
 def test_update_waits_when_settings_could_not_be_saved(settings):

@@ -52,18 +52,59 @@ def app(app_module, monkeypatch):
     return app_module
 
 
+class FakeUpdater:
+    def __init__(self):
+        self.calls = []
+        self.release = None
+        self.received = self.total = self.percent = 0
+        self.is_active = False
+        self.is_downloading = False
+        self.is_ready = False
+        self.in_background = False
+
+    def download(self, percent=0, *, background=False):
+        self.release = RELEASE
+        self.total = 100 * 1048576
+        self.received = percent * 1048576
+        self.percent = percent
+        self.is_active = self.is_downloading = True
+        self.is_ready = False
+        self.in_background = background
+
+    def finish(self):
+        self.is_downloading = False
+        self.is_ready = self.in_background = True
+
+    def restart(self):
+        self.calls.append("restart")
+
+    def show_progress(self):
+        self.calls.append("progress")
+
+    def cancel(self):
+        self.calls.append("cancel")
+
+    def stop(self):
+        pass
+
+
 class FakeUpdates(QObject):
     changed = pyqtSignal()
+    progressed = pyqtSignal()
 
     def __init__(self, release=None):
         super().__init__()
+        self.updater = FakeUpdater()
         self.available_release = release
         self.is_checking = False
-        self.is_installing = False
         self.last_result = ""
         self.manual_checks = 0
         self.browser_opens = True
         self.opened = []
+
+    @property
+    def is_installing(self):
+        return self.updater.is_active
 
     def check_manually(self):
         self.manual_checks += 1
@@ -266,14 +307,97 @@ def test_check_result_follows_the_interface_language(app, make_dialog):
     assert dialog.version_label.text() == f"版本 {app.APP_VERSION}"
 
 
-def test_about_page_during_a_download_offers_nothing_to_click(make_dialog):
-    updates = FakeUpdates(RELEASE)
-    updates.is_installing = True
-    dialog = make_dialog(updates)
+def _shown_update_buttons(dialog):
+    return [
+        button.text()
+        for button in (
+            dialog.install_update_button,
+            dialog.restart_update_button,
+            dialog.release_notes_button,
+            dialog.check_updates_button,
+            dialog.show_progress_button,
+            dialog.cancel_download_button,
+        )
+        if not button.isHidden()
+    ]
 
-    assert dialog.update_status_label.text().startswith("Downloading the update")
-    assert dialog.install_update_button.isHidden()
-    assert not dialog.check_updates_button.isEnabled()
+
+def test_about_page_follows_a_download_to_the_restart(make_dialog):
+    updates = FakeUpdates(RELEASE)
+    updates.updater.download(24)
+    dialog = make_dialog(updates, page="about")
+
+    assert dialog.update_status_label.text() == "Downloading 12.9.0: 24.0 / 100.0 MB"
+    assert _dot_color(dialog) == "#E6A23C"
+    assert not dialog.update_progress_bar.isHidden()
+    assert dialog.update_progress_bar.value() == 24
+    # Its own window is still open, so there is none to bring back.
+    assert _shown_update_buttons(dialog) == ["Cancel download"]
+
+    updates.updater.download(25, background=True)
+    updates.changed.emit()
+    assert _shown_update_buttons(dialog) == ["Show progress window", "Cancel download"]
+    updates.updater.download(80, background=True)
+    updates.progressed.emit()
+    assert dialog.update_status_label.text() == "Downloading 12.9.0: 80.0 / 100.0 MB"
+    assert dialog.update_progress_bar.value() == 80
+
+    updates.updater.finish()
+    updates.changed.emit()
+    assert dialog.update_status_label.text() == (
+        "Version 12.9.0 is downloaded and verified. Restart to install it."
+    )
+    assert _dot_color(dialog) == "#0E9A8B"
+    assert dialog.update_progress_bar.isHidden()
+    assert _shown_update_buttons(dialog) == ["Restart now"]
+
+    # Being prepared after Restart now.
+    updates.updater.is_ready = False
+    updates.changed.emit()
+    assert dialog.update_status_label.text().startswith("Preparing the update")
+    assert _shown_update_buttons(dialog) == []
+
+
+def test_cancelling_a_download_keeps_settings_open(make_dialog):
+    updates = FakeUpdates(RELEASE)
+    updates.updater.download(10, background=True)
+    dialog = make_dialog(updates, page="about")
+    dialog.show()
+
+    dialog.cancel_download_button.click()
+
+    assert updates.updater.calls == ["cancel"]
+    assert dialog.isVisible()
+    dialog.reject()
+
+
+@pytest.mark.parametrize(("button", "action"), [
+    ("restart_update_button", "restart"),
+    ("show_progress_button", "progress"),
+])
+def test_restart_and_progress_window_run_after_settings_close(make_dialog, button, action):
+    updates = FakeUpdates(RELEASE)
+    dialog = make_dialog(updates, page="about")
+    dialog.chk_back_translation.setChecked(True)
+
+    getattr(dialog, button).click()
+
+    # Settings would block the window and hold up the restart, so they wait.
+    assert updates.updater.calls == []
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert dialog.candidate_settings().back_translation
+    dialog.requested_update_action()
+    assert updates.updater.calls == [action]
+
+
+def test_restart_waits_for_invalid_settings_to_be_fixed(make_dialog):
+    dialog = make_dialog(FakeUpdates(RELEASE), page="about")
+    dialog.model_combo.setCurrentText("")
+
+    dialog.restart_update_button.click()
+
+    assert dialog.requested_update_action is None
+    assert dialog.result() != QDialog.DialogCode.Accepted
 
 
 def test_update_and_restart_saves_changes_and_requests_the_update(make_dialog):
@@ -411,6 +535,99 @@ def test_settings_button_shows_a_blue_download_icon_while_an_update_waits(window
     assert button.toolTip().startswith("Settings · Translation shortcut: Mouse back button")
 
 
+@pytest.fixture
+def updater(window, monkeypatch):
+    fake = FakeUpdater()
+    monkeypatch.setattr(window.update_notifications, "updater", fake)
+    window.update_notifications.available_release = RELEASE
+    return fake
+
+
+def test_settings_button_shows_a_ring_then_an_install_icon(window, updater):
+    button = window.btn_settings
+    updates = window.update_notifications
+    updates.changed.emit()
+    assert button.progress() is None
+
+    updater.download(24)
+    updates.changed.emit()
+    assert button.icon().cacheKey() == window._update_icon.cacheKey()
+    assert button.progress() == 0.24
+    assert button.accessibleName() == "Settings · Downloading version 12.9.0"
+    assert button.toolTip().startswith("Downloading 12.9.0 · 24%\nSettings")
+    assert window.tray_icon.toolTip().endswith(" · Downloading 12.9.0 · 24%")
+
+    updater.download(60, background=True)
+    updates.progressed.emit()
+    assert button.progress() == 0.6
+    assert button.toolTip().startswith("Downloading 12.9.0 · 60%\nSettings")
+    assert window.tray_icon.toolTip().endswith(" · Downloading 12.9.0 · 60%")
+
+    updater.finish()
+    updates.changed.emit()
+    assert button.icon().cacheKey() == window._install_icon.cacheKey()
+    assert button.progress() is None
+    assert button.accessibleName() == "Settings · Version 12.9.0 is ready to install"
+    assert button.toolTip().startswith("Version 12.9.0 is ready. Click to install it.\n")
+    assert window.tray_icon.toolTip().endswith(" · 12.9.0 is ready to install")
+
+
+def test_install_icon_leads_to_the_about_page(window, updater, monkeypatch):
+    pages = []
+    monkeypatch.setattr(window, "show_settings", lambda page="": pages.append(page))
+    updater.download()
+    updater.finish()
+    window.update_notifications.available_release = None
+
+    window.btn_settings.click()
+
+    assert pages == ["about"]
+    assert updater.calls == []
+
+
+def test_ready_notification_opens_the_about_page(app, window, updater, monkeypatch):
+    messages, pages = [], []
+    monkeypatch.setattr(
+        window.tray_icon, "showMessage", lambda *args: messages.append(args[:2])
+    )
+    monkeypatch.setattr(window, "show_settings", lambda page="": pages.append(page))
+    monkeypatch.setattr(window, "force_show_window", lambda: pages.append("window"))
+    # Whatever dialogs other tests left behind, none is open here.
+    monkeypatch.setattr(app.QApplication, "activeModalWidget", lambda: None)
+    updater.download()
+    updater.finish()
+    window.update_notifications.ready.emit()
+
+    assert messages == [(
+        "Version 12.9.0 is ready",
+        "Click to see it. It installs when you choose Restart now.",
+    )]
+    window.on_tray_message_clicked()
+    assert pages == ["about"]
+    assert updater.calls == []
+
+    # A translation that finishes later takes the click back.
+    monkeypatch.setattr(window, "is_translation_window_focused", lambda: False)
+    window.notify_translation_completed()
+    window.on_tray_message_clicked()
+    assert pages == ["about", "window"]
+
+
+def test_ready_notification_turns_open_settings_to_the_about_page(
+    app, window, updater, make_dialog, monkeypatch
+):
+    monkeypatch.setattr(
+        window, "show_settings", lambda page="": pytest.fail("Settings is already open")
+    )
+    dialog = make_dialog(FakeUpdates(RELEASE))
+    monkeypatch.setattr(app.QApplication, "activeModalWidget", lambda: dialog)
+    assert dialog.pages.currentIndex() != dialog._about_page
+
+    window.show_update_ready()
+
+    assert dialog.pages.currentIndex() == dialog._about_page
+
+
 def test_update_indicator_survives_a_language_switch(window):
     window.update_notifications.available_release = RELEASE
     window.update_notifications.changed.emit()
@@ -453,13 +670,18 @@ def test_tray_update_check_during_a_download_shows_only_progress(window, monkeyp
     monkeypatch.setattr(
         window.update_notifications,
         "updater",
-        SimpleNamespace(
+        updater := SimpleNamespace(
             is_active=True,
+            in_background=False,
             show_progress=lambda: events.append("progress"),
             stop=lambda: None,
         ),
     )
 
     window.check_updates_action.trigger()
-
     assert events == ["progress"]
+
+    # In the background, the About page shows the progress instead.
+    updater.in_background = True
+    window.check_updates_action.trigger()
+    assert events == ["progress", "about"]
