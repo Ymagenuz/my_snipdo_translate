@@ -4,6 +4,11 @@
 
 What changed in each SnipDo Translate release. The app shows this list on the **About** page in Settings.
 
+## 13.7.1 — 2026-12-30
+
+- **Download updates in the background.** The update window used to stay on screen until the download finished. Click **Download in background** to hide it: a ring around the icon on the **Settings** button shows the progress instead. So do the tray icon's tooltip and the **About** page, where you can bring the window back or cancel the download.
+- **Restart when it suits you.** After a download in the background, the app doesn't restart by itself. A notification says the update is ready, the icon on the **Settings** button turns into a teal install icon, and **Restart now** on the **About** page installs it. If you keep the update window open, the app still restarts by itself.
+
 ## 13.7.0 — 2026-12-30
 
 - **Choose who serves your OpenRouter model.** OpenRouter passes each request on to one of many providers, and their prices, speed and handling of your text differ. The **API** page in Settings now lists the model's providers with their prices and, with an API key, their speed. Tick as many as you like and put them in the order they're tried; a check box decides whether another provider may step in when all of yours are down.
