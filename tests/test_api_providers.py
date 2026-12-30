@@ -6,15 +6,19 @@ import pytest
 
 from api_providers import (
     API_PROVIDER_IDS,
+    AUTOMATIC_ROUTING,
     DEFAULT_API_MODEL,
     DEFAULT_API_PROVIDER,
     GPTSAPI_API_PROVIDER,
     DEEPSEEK_API_PROVIDER,
     OPENAI_COMPATIBLE_API_PROVIDER,
     OPENROUTER_API_PROVIDER,
+    RECOMMENDED_ROUTING,
     ApiProviderConfig,
+    ProviderRouting,
     api_provider_options,
     chat_completion_options,
+    default_routing,
     first_run_api_configs,
     get_api_provider,
     provider_default_config,
@@ -39,26 +43,43 @@ def test_generic_provider_has_independent_identity_and_credentials():
     assert generic in api_provider_options()
 
 
-def test_a_new_installation_starts_on_openrouter_with_gpt_6_luna():
+# Accepted by OpenRouter in a live test on 2026-12-30.
+RECOMMENDED_REQUEST = {
+    "reasoning": {"effort": "none"},
+    "provider": {
+        "order": ["morph/fp8", "particle-ai/us", "deepinfra/fp8"],
+        "allow_fallbacks": True,
+        "zdr": True,
+    },
+    "service_tier": "default",
+}
+
+
+def test_a_new_installation_starts_on_openrouter_with_deepseek_1214():
     configs = first_run_api_configs()
 
     assert DEFAULT_API_PROVIDER == OPENROUTER_API_PROVIDER
-    assert DEFAULT_API_MODEL == "openai/gpt-6-luna"
+    assert DEFAULT_API_MODEL == "deepseek/deepseek-v4.1-flash-1214"
     assert configs == {
         OPENROUTER_API_PROVIDER: ApiProviderConfig(
             "https://openrouter.ai/api/v1", DEFAULT_API_MODEL, True, True,
+            ProviderRouting(("morph/fp8", "particle-ai/us", "deepinfra/fp8"), True, True),
         ),
     }
     provider = get_api_provider(DEFAULT_API_PROVIDER, configs[DEFAULT_API_PROVIDER])
     assert chat_completion_options(provider) == {
         "model": DEFAULT_API_MODEL,
-        "extra_body": {"reasoning": {"effort": "none"}},
+        "extra_body": RECOMMENDED_REQUEST,
     }
 
 
 def test_openrouter_presets_the_same_model_a_new_installation_starts_with():
-    assert get_api_provider(OPENROUTER_API_PROVIDER).model == "openai/gpt-6-luna"
-    assert get_api_provider(OPENROUTER_API_PROVIDER).model == DEFAULT_API_MODEL
+    preset = provider_default_config(OPENROUTER_API_PROVIDER)
+
+    assert preset.model == DEFAULT_API_MODEL
+    # The model thinks at high effort unless told not to.
+    assert preset.disable_thinking is True
+    assert preset == first_run_api_configs()[OPENROUTER_API_PROVIDER]
 
 
 def test_first_run_configurations_are_fresh_copies():
@@ -122,6 +143,82 @@ def test_openrouter_disables_thinking_with_its_reasoning_parameter():
         "extra_headers": {"Accept": "text/event-stream"},
         "extra_body": {"reasoning": {"effort": "none"}},
     }
+
+
+def _openrouter_request(routing, *, disable_thinking=False):
+    base_url = provider_default_config(OPENROUTER_API_PROVIDER).base_url
+    return chat_completion_options(get_api_provider(
+        OPENROUTER_API_PROVIDER,
+        ApiProviderConfig(base_url, "some/model", True, disable_thinking, routing),
+    )).get("extra_body")
+
+
+def test_automatic_routing_adds_nothing_to_the_request():
+    assert _openrouter_request(AUTOMATIC_ROUTING) is None
+    assert _openrouter_request(AUTOMATIC_ROUTING, disable_thinking=True) == {
+        "reasoning": {"effort": "none"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("routing", "choice"),
+    [
+        (
+            ProviderRouting(("b", "a/fp8")),
+            {"order": ["b", "a/fp8"], "allow_fallbacks": True},
+        ),
+        (
+            ProviderRouting(("a/fp8/us",), allow_fallbacks=False),
+            {"order": ["a/fp8/us"], "allow_fallbacks": False},
+        ),
+        (ProviderRouting(zdr=True), {"zdr": True}),
+    ],
+    ids=["list with others", "only the list", "any private one"],
+)
+def test_chosen_providers_reach_the_request_at_standard_prices(routing, choice):
+    assert _openrouter_request(routing) == {"provider": choice, "service_tier": "default"}
+
+
+def test_only_openrouter_is_told_about_providers():
+    config = ApiProviderConfig(
+        "https://example.org/v1", "m", False, False, ProviderRouting(("morph/fp8",), zdr=True)
+    )
+
+    for provider_id in API_PROVIDER_IDS - {OPENROUTER_API_PROVIDER}:
+        assert chat_completion_options(get_api_provider(provider_id, config)) == {"model": "m"}
+
+
+def test_only_tested_models_start_with_chosen_providers():
+    recommended = default_routing(OPENROUTER_API_PROVIDER, f" {DEFAULT_API_MODEL} ")
+
+    assert recommended == RECOMMENDED_ROUTING[DEFAULT_API_MODEL]
+    assert default_routing(OPENROUTER_API_PROVIDER, "openai/gpt-6-luna") == AUTOMATIC_ROUTING
+    assert default_routing(DEEPSEEK_API_PROVIDER, DEFAULT_API_MODEL) == AUTOMATIC_ROUTING
+
+
+def test_without_a_list_there_is_nothing_to_fall_back_from():
+    # OpenRouter would take it as "only the provider ranked first".
+    assert ProviderRouting((), allow_fallbacks=False) == AUTOMATIC_ROUTING
+    assert ProviderRouting(zdr=True).is_automatic is False
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"order": "morph"},
+        {"order": None},
+        {"order": ("morph", "morph")},
+        {"order": ("Morph",)},
+        {"order": ("morph/",)},
+        {"order": ("",)},
+        {"order": (["morph"],)},
+        {"order": ("morph",), "allow_fallbacks": 1},
+        {"zdr": None},
+    ],
+)
+def test_invalid_routing_is_rejected(values):
+    with pytest.raises(ValueError):
+        ProviderRouting(**values)
 
 
 @pytest.mark.parametrize(

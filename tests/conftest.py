@@ -1,6 +1,7 @@
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PyQt6.QtTest import QTest
@@ -56,6 +57,33 @@ def no_real_app_credentials(monkeypatch):
     monkeypatch.setattr(native, "read", read)
     monkeypatch.setattr(native, "write", write)
     monkeypatch.setattr(native, "delete", delete)
+
+
+@pytest.fixture(autouse=True)
+def openrouter_catalog_offline(monkeypatch):
+    """Opening the API page asks OpenRouter about the model; tests never do.
+
+    Each lookup starts with nothing remembered, and only a transport handed
+    in by the test can answer it.
+    """
+    import httpx
+    import openrouter_catalog
+
+    class Offline(httpx.BaseTransport):
+        def handle_request(self, request):
+            raise httpx.ConnectError("tests are offline", request=request)
+
+    real_client = httpx.Client
+
+    def client(*, transport=None, **options):
+        return real_client(transport=transport or Offline(), **options)
+
+    monkeypatch.setattr(
+        openrouter_catalog, "httpx", SimpleNamespace(
+            Client=client, HTTPError=httpx.HTTPError, BaseTransport=httpx.BaseTransport,
+        ),
+    )
+    monkeypatch.setattr(openrouter_catalog, "_shared_lists", {})
 
 
 @pytest.fixture(autouse=True)

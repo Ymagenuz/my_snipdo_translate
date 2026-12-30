@@ -59,6 +59,22 @@ from window_placement import WindowPlacement, fresh_place, save_window_placement
 GPTSAPI_SETTINGS = replace(DEFAULT_SETTINGS, api_provider=GPTSAPI_API_PROVIDER, api_configs={})
 
 
+# What OpenRouter's preset adds to every request.
+OPENROUTER_PRESET_OPTIONS = {
+    "reasoning": {"effort": "none"},
+    "provider": {
+        "order": ["morph/fp8", "particle-ai/us", "deepinfra/fp8"],
+        "allow_fallbacks": True,
+        "zdr": True,
+    },
+    "service_tier": "default",
+}
+
+
+def sent_with(provider_id):
+    return OPENROUTER_PRESET_OPTIONS if provider_id == OPENROUTER_API_PROVIDER else {}
+
+
 @pytest.fixture(scope="module")
 def app_module():
     """Load the GUI entry point without invoking main()."""
@@ -470,7 +486,10 @@ def test_settings_dialog_lists_api_providers_and_returns_stable_id(
         (
             OPENROUTER_API_PROVIDER,
             "https://openrouter.ai/api/v1",
-            {"model": "openai/gpt-6-luna"},
+            {
+                "model": "deepseek/deepseek-v4.1-flash-1214",
+                "extra_body": OPENROUTER_PRESET_OPTIONS,
+            },
         ),
     ],
 )
@@ -539,7 +558,10 @@ def test_create_api_client_uses_selected_provider_endpoint(
 def test_streaming_options_request_sse_without_redundant_reasoning(
     app, provider_id, model
 ):
-    provider = get_api_provider(provider_id)
+    base_url = get_api_provider(provider_id).base_url
+    provider = get_api_provider(
+        provider_id, ApiProviderConfig(base_url, model, True, False)
+    )
 
     assert app.chat_completion_options(provider) == {
         "model": model,
@@ -555,7 +577,7 @@ def test_openrouter_reasoning_option_reaches_the_wire(app):
     default = get_api_provider(OPENROUTER_API_PROVIDER)
     provider = get_api_provider(
         OPENROUTER_API_PROVIDER,
-        ApiProviderConfig(default.base_url, default.model, True, True),
+        ApiProviderConfig(default.base_url, default.model, True, True, default.routing),
     )
 
     def handler(request):
@@ -583,6 +605,12 @@ def test_openrouter_reasoning_option_reaches_the_wire(app):
 
     assert captured["body"]["reasoning"] == {"effort": "none"}
     assert "thinking" not in captured["body"]
+    assert captured["body"]["provider"] == {
+        "order": ["morph/fp8", "particle-ai/us", "deepinfra/fp8"],
+        "allow_fallbacks": True,
+        "zdr": True,
+    }
+    assert captured["body"]["service_tier"] == "default"
 
 
 def test_created_client_warms_its_connection_without_credentials(app, monkeypatch):
@@ -653,6 +681,7 @@ def test_streaming_options_reach_the_wire_as_mobile_compatible_sse(app, provider
             "messages": [{"role": "user", "content": "hello"}],
             "model": provider.model,
             "stream": True,
+            **sent_with(provider_id),
         },
     }
 
@@ -772,7 +801,7 @@ def test_translation_thread_keeps_creation_time_api_runtime(
     assert old_calls[0]["model"] == get_api_provider(provider_id).model
     assert old_calls[0]["extra_headers"] == {"Accept": "text/event-stream"}
     assert "reasoning_effort" not in old_calls[0]
-    assert "extra_body" not in old_calls[0]
+    assert old_calls[0].get("extra_body", {}) == sent_with(provider_id)
     assert new_calls == []
 
 
@@ -2710,7 +2739,7 @@ def test_translation_thread_streams_markdown_over_explicit_sse(
     assert calls[0]["model"] == get_api_provider(provider_id).model
     assert calls[0]["extra_headers"] == {"Accept": "text/event-stream"}
     assert "reasoning_effort" not in calls[0]
-    assert "extra_body" not in calls[0]
+    assert calls[0].get("extra_body", {}) == sent_with(provider_id)
     prompt = calls[0]["messages"][0]["content"]
     assert "请保留标题层级、段落、列表、表格、链接和代码块结构" in prompt
     assert "翻译成地道的简体中文" in prompt

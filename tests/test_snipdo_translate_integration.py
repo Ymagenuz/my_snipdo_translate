@@ -552,10 +552,14 @@ def test_workers_use_selected_endpoint_and_model(
     assert url == provider.base_url + "/chat/completions"
     assert payload["model"] == provider.model
     assert payload["stream"] is (worker_kind == "translation")
-    if provider.disable_thinking:
+    if custom_config:
         assert payload["thinking"] == {"type": "disabled"}
+        assert "provider" not in payload
     else:
+        # Every kind of request goes to the chosen providers, OCR included.
         assert "thinking" not in payload
+        assert payload["reasoning"] == {"effort": "none"}
+        assert payload["provider"]["order"] == list(provider.routing.order) != []
     assert "reasoning_effort" not in payload
     assert len(outcomes) == 1
     assert outcomes[0][0] is True

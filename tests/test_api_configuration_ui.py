@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,15 +13,19 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QCompleter, QDialog, QWidget
 
 from api_providers import (
+    DEFAULT_API_MODEL,
     DEFAULT_API_PROVIDER,
     GPTSAPI_API_PROVIDER,
     DEEPSEEK_API_PROVIDER,
     OPENAI_COMPATIBLE_API_PROVIDER,
     ApiProviderConfig,
+    ProviderRouting,
     api_provider_options,
     get_api_provider,
+    provider_default_config,
 )
 from app_settings import DEFAULT_SETTINGS, load_settings, save_settings_atomic
+from openrouter_catalog import ModelDetails, ModelHost
 
 
 @pytest.fixture(scope="module")
@@ -415,3 +420,239 @@ def test_model_loader_never_emits_secret_exception_details(app, qapp, monkeypatc
         assert "model ID" in results[0][2]
     else:
         assert results[0] == (9, ("listed-model",), "")
+
+
+# ----- a model on OpenRouter and its providers -----
+
+LUNA = "openai/gpt-6-luna"
+
+
+def model_details(model, **values):
+    return ModelDetails(**{
+        "model": model, "name": model, "released": None, "reads_images": True,
+        "thinks": True, "can_skip_thinking": True,
+        "hosts": (ModelHost("azure", "Azure", 0.1, 0.5, keeps_no_text=True),),
+        **values,
+    })
+
+
+@pytest.fixture
+def lookups(dialog, monkeypatch):
+    calls = []
+    monkeypatch.setattr(dialog._details_loader, "start", lambda *args: calls.append(args))
+    return calls
+
+
+def open_api_page(dialog):
+    dialog.page_list.setCurrentRow(dialog._api_page)
+
+
+def test_details_are_asked_for_only_once_the_api_page_opens(dialog, lookups):
+    dialog._load_model_details()
+    assert lookups == []
+
+    open_api_page(dialog)
+
+    default = get_api_provider(DEFAULT_API_PROVIDER)
+    assert lookups == [(default.base_url, default.model, "")]
+    dialog._on_model_details_loaded(default.model, model_details(default.model), False)
+    # Already known, so another visit doesn't ask again.
+    dialog.page_list.setCurrentRow(0)
+    open_api_page(dialog)
+    assert len(lookups) == 1
+
+
+def test_typing_a_model_looks_up_only_where_it_stops(dialog, lookups, wait_until):
+    open_api_page(dialog)
+    lookups.clear()
+    dialog._details_timer.setInterval(20)
+
+    for length in range(5, len(LUNA) + 1):
+        dialog.model_combo.setCurrentText(LUNA[:length])
+
+    wait_until(lambda: lookups)
+    assert [call[1] for call in lookups] == [LUNA]
+
+
+def test_each_model_keeps_its_own_providers(dialog, lookups):
+    open_api_page(dialog)
+    recommended = provider_default_config(DEFAULT_API_PROVIDER).routing
+    dialog.model_providers.fallback_checkbox.click()
+
+    # Morph and the others don't serve this one.
+    dialog.model_combo.setCurrentText(LUNA)
+    assert dialog.candidate_settings().config_for(DEFAULT_API_PROVIDER).routing == ProviderRouting()
+
+    dialog.model_combo.setCurrentText(DEFAULT_API_MODEL)
+    assert dialog.candidate_settings().config_for(DEFAULT_API_PROVIDER).routing == ProviderRouting(
+        recommended.order, False, True
+    )
+
+
+def test_a_new_models_options_follow_its_details(dialog, lookups):
+    open_api_page(dialog)
+    dialog.model_combo.setCurrentText("some/text-model")
+    dialog._on_model_details_loaded(
+        "some/text-model",
+        model_details("some/text-model", reads_images=False, can_skip_thinking=False),
+        False,
+    )
+    assert not dialog.vision_checkbox.isChecked()
+    assert not dialog.disable_thinking_checkbox.isChecked()
+
+    # Changed by hand, they stay, also when the details come up again.
+    dialog.vision_checkbox.setChecked(True)
+    dialog._on_model_details_loaded("some/text-model", model_details("some/text-model"), False)
+    assert dialog.vision_checkbox.isChecked()
+    assert not dialog.disable_thinking_checkbox.isChecked()
+
+    dialog.model_combo.setCurrentText(DEFAULT_API_MODEL)
+    assert dialog.vision_checkbox.isChecked()
+    assert dialog.disable_thinking_checkbox.isChecked()
+
+
+def test_saved_options_are_not_changed_by_the_details(app, qapp):
+    base_url = get_api_provider(DEFAULT_API_PROVIDER).base_url
+    saved = replace(DEFAULT_SETTINGS, api_configs={
+        DEFAULT_API_PROVIDER: ApiProviderConfig(base_url, LUNA, False, False),
+    })
+    dialog = app.SettingsDialog(saved, api_key_configured=True, environment_key_active=False)
+    try:
+        dialog._details_loader.start = lambda *_args: None
+        open_api_page(dialog)
+        dialog._on_model_details_loaded(LUNA, model_details(LUNA), False)
+
+        assert dialog.candidate_settings() == saved
+        assert dialog.model_providers.mode_combo.currentData() == "automatic"
+    finally:
+        dialog.reject()
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+def test_details_of_a_model_no_longer_entered_are_not_shown(dialog, lookups):
+    open_api_page(dialog)
+    dialog.model_combo.setCurrentText(LUNA)
+
+    dialog._on_model_details_loaded(DEFAULT_API_MODEL, model_details(DEFAULT_API_MODEL), False)
+
+    assert "Loading" in dialog.model_providers.name_label.text()
+
+
+def test_other_services_show_no_openrouter_details(dialog, lookups):
+    open_api_page(dialog)
+    dialog.show()
+    lookups.clear()
+    assert dialog.model_providers.card.isVisible()
+
+    select_provider(dialog, DEEPSEEK_API_PROVIDER)
+    dialog.model_combo.setCurrentText("deepseek/anything")
+    assert not dialog.model_providers.card.isVisible()
+    assert not dialog._details_timer.isActive()
+    assert dialog.candidate_settings().config_for(DEEPSEEK_API_PROVIDER).routing == ProviderRouting()
+
+    # The choice made for OpenRouter is still there afterwards.
+    select_provider(dialog, DEFAULT_API_PROVIDER)
+    assert dialog.model_providers.card.isVisible()
+    assert dialog.model_providers.routing() == provider_default_config(DEFAULT_API_PROVIDER).routing
+
+
+def test_chosen_providers_are_saved(dialog, lookups, tmp_path):
+    open_api_page(dialog)
+    dialog.model_providers.table.host_toggled.emit("morph/fp8")
+    candidate = dialog.candidate_settings()
+
+    path = tmp_path / "settings.json"
+    save_settings_atomic(path, candidate)
+
+    routing = load_settings(path).resolved_provider().routing
+    assert routing == ProviderRouting(("particle-ai/us", "deepinfra/fp8"), True, True)
+
+
+def test_a_key_typed_later_brings_the_speeds(dialog, lookups, wait_until):
+    open_api_page(dialog)
+    dialog._on_model_details_loaded(DEFAULT_API_MODEL, model_details(DEFAULT_API_MODEL), False)
+    lookups.clear()
+    dialog._details_timer.setInterval(20)
+
+    dialog.api_key_input.setText("typed-key")
+
+    wait_until(lambda: lookups)
+    assert lookups[0][1:] == (DEFAULT_API_MODEL, "typed-key")
+
+
+@pytest.mark.parametrize(
+    ("failure", "unknown"),
+    [(RuntimeError("sk-secret https://private.example.test"), False), (None, True)],
+    ids=["failed", "unknown"],
+)
+def test_details_loader_reports_failures_without_their_text(app, qapp, monkeypatch, failure, unknown):
+    def fetch(*_args):
+        raise failure or app.UnknownModelError("sk-secret")
+
+    monkeypatch.setattr(app, "fetch_model_details", fetch)
+    results = []
+    loader = app.ModelDetailsLoader()
+    loader.completed.connect(lambda *args: results.append(args))
+
+    loader._load("https://x.example.test", LUNA, "sk-secret")
+    assert results == [(LUNA, None, unknown)]
+
+    loader.stop()
+    loader._load("https://x.example.test", LUNA, "sk-secret")
+    assert len(results) == 1
+
+
+def test_the_page_scrolls_instead_of_growing_past_the_screen(dialog, lookups, qapp):
+    open_api_page(dialog)
+    dialog.show()
+    dialog.resize(dialog.minimumWidth(), 520)
+    dialog._on_model_details_loaded(DEFAULT_API_MODEL, model_details(DEFAULT_API_MODEL), False)
+    qapp.processEvents()
+    page = dialog.pages.currentWidget()
+    assert page.verticalScrollBar().maximum() > 0
+
+    dialog._show_api_error("problem")
+    qapp.processEvents()
+
+    # An error at the bottom of the page is brought into view.
+    label = dialog.status_label
+    top = label.mapTo(page.viewport(), label.rect().topLeft()).y()
+    assert 0 <= top and top + label.height() <= page.viewport().height()
+
+
+def test_an_untouched_first_configuration_stays_saved(dialog, lookups):
+    # Otherwise a later version's preset would replace the model silently.
+    open_api_page(dialog)
+
+    assert dialog.candidate_settings() == DEFAULT_SETTINGS
+    assert DEFAULT_API_PROVIDER in dialog.candidate_settings().api_configs
+
+
+def test_options_seen_on_openrouter_stay_out_of_other_services(dialog, lookups):
+    open_api_page(dialog)
+    dialog.model_combo.setCurrentText("some/text-model")
+    dialog._on_model_details_loaded(
+        "some/text-model", model_details("some/text-model", reads_images=False), False
+    )
+    dialog.model_combo.setCurrentText(LUNA)
+
+    select_provider(dialog, OPENAI_COMPATIBLE_API_PROVIDER)
+    dialog.vision_checkbox.setChecked(True)
+    # The same ID elsewhere may be another model.
+    dialog.model_combo.setCurrentText("some/text-model")
+
+    assert dialog.vision_checkbox.isChecked()
+
+
+def test_a_model_openrouter_says_little_about_keeps_the_thinking_option(dialog, lookups):
+    open_api_page(dialog)
+    dialog.model_combo.setCurrentText("some/new-model")
+
+    dialog._on_model_details_loaded(
+        "some/new-model",
+        model_details("some/new-model", thinks=None, can_skip_thinking=False),
+        False,
+    )
+
+    assert dialog.disable_thinking_checkbox.isChecked()

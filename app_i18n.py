@@ -87,10 +87,12 @@ _ENGLISH = {
     ),
     "settings.api": "API",
     "settings.api.hint": (
-        "Every provider uses the OpenAI Chat Completions format. API keys are "
-        "stored per provider in Windows Credential Manager."
+        "Every service uses the OpenAI Chat Completions format. API keys are "
+        "stored per service in Windows Credential Manager."
     ),
-    "settings.api.provider.row": "Provider",
+    # A service is where the app sends requests; the providers further down
+    # run a model behind OpenRouter.
+    "settings.api.provider.row": "Service",
     "settings.api.key.row": "API key",
     "settings.api.key.placeholder": "Enter a new API key (leave blank to keep the current one)",
     # Kept short so the longest provider name fits in the field.
@@ -101,7 +103,7 @@ _ENGLISH = {
         "as /v1. Don't add /chat/completions."
     ),
     "settings.api.base_url.fixed_tooltip": (
-        "This provider's base URL is read-only. To use your own URL, choose {provider}."
+        "This service's base URL is read-only. To use your own URL, choose {provider}."
     ),
     "settings.api.model.row": "Model",
     "settings.api.model.placeholder": "Search, select or enter a model ID",
@@ -111,13 +113,13 @@ _ENGLISH = {
     "settings.api.thinking.row": "Request options",
     "settings.api.thinking.check": "Turn off thinking (only for services that support it)",
     "settings.api.model.status": (
-        "Fetch the model list from the provider, or enter a model ID directly."
+        "Fetch the model list from the service, or enter a model ID directly."
     ),
     "settings.api.model.invalid_url": (
         "Enter a valid HTTP(S) base URL. It can't contain a key, query or fragment."
     ),
     "settings.api.model.needs_key": (
-        "Enter this provider's API key before fetching models, or enter a model ID directly."
+        "Enter this service's API key before fetching models, or enter a model ID directly."
     ),
     "settings.api.model.fetching": "Fetching the model list…",
     "settings.api.model.fetched": (
@@ -129,7 +131,7 @@ _ENGLISH = {
         "network, or enter a model ID directly."
     ),
     "settings.api.status.switching": (
-        "Switching to {provider}. If you leave the key blank, the provider's "
+        "Switching to {provider}. If you leave the key blank, the service's "
         "saved key or {variable} is used; if neither exists, you'll be asked "
         "for a key on the next request."
     ),
@@ -145,6 +147,92 @@ _ENGLISH = {
         "No API key is set yet; a new key is stored securely in Windows Credential Manager."
     ),
     "settings.api.status.no_vision": " Image input is off, so image OCR isn't available.",
+    "settings.api.list_separator": ", ",
+    "settings.api.card.loading": "Loading this model's details from OpenRouter…",
+    "settings.api.card.failed": (
+        "Couldn't load this model's details from OpenRouter. You can still save and use it."
+    ),
+    "settings.api.card.unknown": "OpenRouter has no model with this ID.",
+    "settings.api.card.retry": "Try again",
+    "settings.api.card.released": "Released {date}",
+    # Qt's date format: day, short month name, year.
+    "settings.api.card.date_format": "d MMM yyyy",
+    "settings.api.card.images": "Reads images",
+    "settings.api.card.text_only": "Text only",
+    "settings.api.card.thinking_optional": "Thinking can be turned off",
+    "settings.api.card.thinking_always": "Always thinks",
+    "settings.api.card.thinking_never": "Doesn't think",
+    "settings.api.card.cost": (
+        "About {lookups} per 1,000 word lookups and {passages} per 1,000 short "
+        "passages with {provider}."
+    ),
+    "settings.api.card.cost_up_to": (
+        " Lookups cost up to {highest} if another provider in your list steps in."
+    ),
+    "settings.api.card.cost_same": "About {lookups} per 1,000 word lookups.",
+    "settings.api.card.cost_range": (
+        "About {lowest} to {highest} per 1,000 word lookups, depending on the provider."
+    ),
+    "settings.api.card.cost_thinking": " Thinking costs extra.",
+    "settings.api.served.row": "Served by",
+    "settings.api.served.recommended": "Recommended providers",
+    "settings.api.served.own": "My own list",
+    "settings.api.served.automatic": "Automatic (OpenRouter chooses each time)",
+    "settings.api.served.choose": "Choose providers",
+    "settings.api.served.hide": "Hide providers",
+    "settings.api.order.row": "Tried in order",
+    "settings.api.order.empty": "No provider is ticked, so OpenRouter chooses each time.",
+    "settings.api.order.cost": "{cost} per 1,000 lookups",
+    "settings.api.order.gone": "Not offered now",
+    "settings.api.order.up": "Move {provider} up",
+    "settings.api.order.down": "Move {provider} down",
+    "settings.api.order.remove": "Remove {provider}",
+    "settings.api.order.fallback": "If all of these are down, use any other provider",
+    "settings.api.note.own_list": (
+        "Tick providers in the table, then use the arrows to put them in order."
+    ),
+    "settings.api.note.dropped": "Removed from your list because they may keep your text: {providers}.",
+    "settings.api.note.none_private": (
+        "No provider of this model promises not to keep your text, so every request "
+        "would fail. Untick “Only providers that don't keep your text” to use this model."
+    ),
+    "settings.api.note.automatic": (
+        "Price and speed vary from one translation to the next, and the provider "
+        "may keep your text."
+    ),
+    "settings.api.note.automatic_private": (
+        "Price and speed vary from one translation to the next. Only providers that "
+        "don't keep your text are used."
+    ),
+    "settings.api.note.keeps_text": "May keep the text you translate: {providers}.",
+    "settings.api.note.fallback": "Another provider that steps in may keep your text.",
+    "settings.api.note.fallback_private": (
+        "Another provider that steps in won't keep your text either."
+    ),
+    "settings.api.note.no_fallback": (
+        "If none of your providers can answer, the translation stops with an error."
+    ),
+    "settings.api.hosts.name": "Providers of this model",
+    "settings.api.hosts.private": "Only providers that don't keep your text",
+    "settings.api.hosts.column.provider": "Provider",
+    "settings.api.hosts.column.input": "Input",
+    "settings.api.hosts.column.output": "Output",
+    "settings.api.hosts.column.lookups": "1,000 lookups",
+    "settings.api.hosts.column.first_text": "First text",
+    "settings.api.hosts.column.speed": "Tokens/s",
+    "settings.api.hosts.seconds": "{seconds} s",
+    "settings.api.hosts.uptime": "Up {percent}% of the last day",
+    "settings.api.hosts.tag.discount": "{percent}% off",
+    "settings.api.hosts.tag.low_precision": "low precision",
+    "settings.api.hosts.tag.keeps_text": "may keep text",
+    "settings.api.hosts.help": (
+        "Tick as many as you like. Input and output prices are per million tokens. "
+        "Click a heading to sort."
+    ),
+    "settings.api.hosts.none": "OpenRouter lists no provider to choose for this model.",
+    "settings.api.hosts.not_loaded": (
+        "The providers appear here once this model's details have loaded."
+    ),
     "settings.api.invalid_config": (
         "{provider}: enter a valid HTTP(S) base URL and model ID. The base URL "
         "can't contain a key, query or fragment."
@@ -572,6 +660,69 @@ _SIMPLIFIED_CHINESE = {
     "settings.api.status.configured": "已设置 API Key。为保护密钥，输入框不会回填原值。",
     "settings.api.status.missing": "尚未设置 API Key；新 Key 将安全保存到 Windows 凭据管理器。",
     "settings.api.status.no_vision": " 当前未启用图片能力，不支持图片 OCR。",
+    "settings.api.list_separator": "、",
+    "settings.api.card.loading": "正在从 OpenRouter 获取此模型的详细信息…",
+    "settings.api.card.failed": "无法从 OpenRouter 获取此模型的详细信息。仍可保存并使用此模型。",
+    "settings.api.card.unknown": "OpenRouter 上没有此 ID 的模型。",
+    "settings.api.card.retry": "重试",
+    "settings.api.card.released": "发布于 {date}",
+    "settings.api.card.date_format": "yyyy年M月d日",
+    "settings.api.card.images": "支持图片",
+    "settings.api.card.text_only": "仅支持文本",
+    "settings.api.card.thinking_optional": "可关闭思考",
+    "settings.api.card.thinking_always": "始终思考",
+    "settings.api.card.thinking_never": "不思考",
+    "settings.api.card.cost": (
+        "使用 {provider} 时，每 1,000 次查词约 {lookups}，每 1,000 段短文约 {passages}。"
+    ),
+    "settings.api.card.cost_up_to": "若由列表中的其他供应商接替，查词最高约 {highest}。",
+    "settings.api.card.cost_same": "每 1,000 次查词约 {lookups}。",
+    "settings.api.card.cost_range": "每 1,000 次查词约 {lowest} 至 {highest}，视供应商而定。",
+    "settings.api.card.cost_thinking": "思考会另外产生费用。",
+    "settings.api.served.row": "供应商",
+    "settings.api.served.recommended": "推荐的供应商",
+    "settings.api.served.own": "自选列表",
+    "settings.api.served.automatic": "自动（每次由 OpenRouter 选择）",
+    "settings.api.served.choose": "选择供应商",
+    "settings.api.served.hide": "收起供应商",
+    "settings.api.order.row": "依次尝试",
+    "settings.api.order.empty": "未勾选供应商，每次由 OpenRouter 选择。",
+    "settings.api.order.cost": "每 1,000 次查词 {cost}",
+    "settings.api.order.gone": "目前不提供此模型",
+    "settings.api.order.up": "上移 {provider}",
+    "settings.api.order.down": "下移 {provider}",
+    "settings.api.order.remove": "移除 {provider}",
+    "settings.api.order.fallback": "以上供应商均不可用时，使用其他供应商",
+    "settings.api.note.own_list": "在表格中勾选供应商，再用箭头调整顺序。",
+    "settings.api.note.dropped": "以下供应商可能保留文本，已从列表中移除：{providers}。",
+    "settings.api.note.none_private": (
+        "此模型没有承诺不保留文本的供应商，所有请求都会失败。"
+        "如需使用此模型，请取消勾选“仅使用不保留文本的供应商”。"
+    ),
+    "settings.api.note.automatic": "每次翻译的价格和速度可能不同，供应商也可能保留你的文本。",
+    "settings.api.note.automatic_private": (
+        "每次翻译的价格和速度可能不同。仅使用不保留文本的供应商。"
+    ),
+    "settings.api.note.keeps_text": "以下供应商可能保留你翻译的文本：{providers}。",
+    "settings.api.note.fallback": "接替的其他供应商可能保留你的文本。",
+    "settings.api.note.fallback_private": "接替的其他供应商同样不会保留你的文本。",
+    "settings.api.note.no_fallback": "如果所选供应商都无法响应，翻译会中止并提示错误。",
+    "settings.api.hosts.name": "此模型的供应商",
+    "settings.api.hosts.private": "仅使用不保留文本的供应商",
+    "settings.api.hosts.column.provider": "供应商",
+    "settings.api.hosts.column.input": "输入",
+    "settings.api.hosts.column.output": "输出",
+    "settings.api.hosts.column.lookups": "千次查词",
+    "settings.api.hosts.column.first_text": "首字",
+    "settings.api.hosts.column.speed": "Token/秒",
+    "settings.api.hosts.seconds": "{seconds} 秒",
+    "settings.api.hosts.uptime": "过去一天可用率 {percent}%",
+    "settings.api.hosts.tag.discount": "优惠 {percent}%",
+    "settings.api.hosts.tag.low_precision": "低精度",
+    "settings.api.hosts.tag.keeps_text": "可能保留文本",
+    "settings.api.hosts.help": "可勾选多个。输入和输出价格按每百万 token 计。点击列标题可排序。",
+    "settings.api.hosts.none": "OpenRouter 未列出此模型可选的供应商。",
+    "settings.api.hosts.not_loaded": "获取此模型的详细信息后，供应商会显示在这里。",
     "settings.api.invalid_config": (
         "{provider}：请填写有效的 HTTP(S) 服务地址和模型 ID。服务地址不能包含密钥、查询参数或片段。"
     ),

@@ -36,14 +36,21 @@ from api_providers import (
     DEFAULT_API_PROVIDER,
     GPTSAPI_API_PROVIDER,
     OPENAI_COMPATIBLE_API_PROVIDER,
+    OPENROUTER_API_PROVIDER,
     ApiProviderConfig,
     ApiProviderSpec,
     api_provider_options,
     chat_completion_options,
+    default_routing,
     get_api_provider,
     provider_default_config,
 )
 from model_discovery import fetch_available_models
+from openrouter_catalog import (
+    UnknownModelError,
+    fetch_model_details,
+    looks_like_model_id,
+)
 
 from app_cli import (
     AppRequest,
@@ -134,6 +141,8 @@ from ui_controls import (
     BusyPlaceholder,
     DropdownComboBox,
     ModernCheckBox,
+    NoWheelComboBox,
+    WrappedLabel,
     keep_scroll_position,
     style_popup_list,
     use_even_text_strokes,
@@ -145,6 +154,7 @@ from ui_controls import (
 from ui_dialogs import BUTTON_STYLE, ask_text, show_warning
 from ui_history import HistoryPanel, history_time_label
 from ui_links import LinkOpener, opens_link, style_links
+from ui_model_providers import ModelProviders
 import ui_motion
 from ui_motion import SmoothScroller, TextReveal, fade_in, fade_opacity
 from ui_ocr import (
@@ -177,7 +187,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout, QSystemTrayIcon, QMenu, QLineEdit,
     QComboBox, QDialog, QFormLayout,
     QDialogButtonBox, QCompleter, QListWidget, QStackedWidget,
-    QTextBrowser, QGraphicsScene, QGraphicsPathItem
+    QTextBrowser, QGraphicsScene, QGraphicsPathItem, QScrollArea
 )
 from PyQt6.QtGui import (
     QColor, QCursor, QScreen, QTextCursor, QTextCharFormat,
@@ -1749,11 +1759,6 @@ class OcrThread(QThread):
 
 
 # ================= 3. 统一文本框：支持 Ctrl+Enter =================
-class NoWheelComboBox(DropdownComboBox):
-    def wheelEvent(self, event):
-        event.ignore()
-
-
 class InteractiveTextEdit(QTextEdit):
     submit_signal = pyqtSignal()
 
@@ -2154,7 +2159,73 @@ class ModelListLoader(QObject):
                 pass  # The dialog may have been destroyed during the request.
 
 
+class ModelDetailsLoader(QObject):
+    """Asks OpenRouter about a model without holding up the dialog."""
+
+    # Model ID, its details or None, and whether OpenRouter doesn't know it.
+    completed = pyqtSignal(str, object, bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._stopped = threading.Event()
+
+    def start(self, base_url, model, api_key):
+        threading.Thread(
+            target=self._load,
+            args=(base_url, model, api_key),
+            daemon=True,
+            name="openrouter-model-details",
+        ).start()
+
+    def stop(self):
+        self._stopped.set()
+
+    def _load(self, base_url, model, api_key):
+        details, unknown = None, False
+        try:
+            details = fetch_model_details(base_url, model, api_key)
+        except UnknownModelError:
+            unknown = True
+        except Exception:
+            pass  # Shown as "couldn't load"; never with the service's own text.
+        if not self._stopped.is_set():
+            try:
+                self.completed.emit(model, details, unknown)
+            except RuntimeError:
+                pass  # The dialog may have been destroyed during the request.
+
+
+class ScrollingPage(QScrollArea):
+    """A Settings page that scrolls once it's taller than the window."""
+
+    # The window opens no taller than this for the page's sake.
+    TALLEST = 600
+
+    def __init__(self, body: QWidget):
+        super().__init__()
+        self.setObjectName("scrollingPage")
+        body.setObjectName("scrollingPageBody")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # The window's own background shows through, as on the other pages.
+        self.setStyleSheet(
+            "#scrollingPage, #scrollingPageBody { background: transparent; border: none; }"
+        )
+        self.viewport().setAutoFillBackground(False)
+        self.setWidget(body)
+        use_modern_scroll_bar(self)
+        SmoothScroller(self)
+
+    def sizeHint(self):
+        content = self.widget().sizeHint()
+        return QSize(content.width(), min(content.height(), self.TALLEST))
+
+
 class SettingsDialog(QDialog):
+    # Long enough that a model ID isn't looked up at every keystroke.
+    MODEL_DETAILS_DELAY_MS = 500
+
     def __init__(
         self,
         settings: AppSettings,
@@ -2186,9 +2257,26 @@ class SettingsDialog(QDialog):
         self._model_loader.completed.connect(
             self._on_models_loaded, Qt.ConnectionType.QueuedConnection
         )
+        self._followed_model = None
+        self._filling_models = False
+        # Each model's own choices, kept while the dialog is open.
+        self._routings = {}
+        self._model_options = {}
+        self._model_details = {}
+        # A model just chosen whose image and thinking options are still to be
+        # set from its details.
+        self._options_due_for = None
+        self._details_loader = ModelDetailsLoader(self)
+        self._details_loader.completed.connect(
+            self._on_model_details_loaded, Qt.ConnectionType.QueuedConnection
+        )
+        self._details_timer = QTimer(self)
+        self._details_timer.setSingleShot(True)
+        self._details_timer.setInterval(self.MODEL_DETAILS_DELAY_MS)
+        self._details_timer.timeout.connect(self._load_model_details)
         self.setWindowTitle(tr("settings.window_title"))
         self.setModal(True)
-        self.setMinimumWidth(720)
+        self.setMinimumWidth(820)
         self.setStyleSheet("""
             QDialog {
                 background-color: #F3F6FA;
@@ -2351,6 +2439,7 @@ class SettingsDialog(QDialog):
         form = self._add_page(
             tr("settings.api"),
             tr("settings.api.hint"),
+            scrolls=True,
         )
         self._api_page = self.pages.count() - 1
         self.api_provider_combo = NoWheelComboBox()
@@ -2405,24 +2494,33 @@ class SettingsDialog(QDialog):
         self.fetch_models_button.ensurePolished()
         self.fetch_models_button.setMinimumHeight(self.model_combo.sizeHint().height())
 
-        self.vision_checkbox = ModernCheckBox(tr("settings.api.vision.check"))
-        form.addRow(tr("settings.api.vision.row"), self.vision_checkbox)
-        self.disable_thinking_checkbox = ModernCheckBox(tr("settings.api.thinking.check"))
-        form.addRow(tr("settings.api.thinking.row"), self.disable_thinking_checkbox)
-
-        self.model_status_label = QLabel(tr("settings.api.model.status"))
-        self.model_status_label.setWordWrap(True)
+        self.model_status_label = WrappedLabel(tr("settings.api.model.status"))
         self.model_status_label.setStyleSheet("color: #909399; font-size: 12px;")
         form.addRow("", self.model_status_label)
 
-        self.status_label = QLabel()
-        self.status_label.setWordWrap(True)
+        self.model_providers = ModelProviders(form, self)
+        self.model_providers.table_opened.connect(
+            # Once the page has made room for the table.
+            lambda: QTimer.singleShot(0, self._scroll_to_providers)
+        )
+        self.model_providers.retry_requested.connect(self._load_model_details)
+
+        self.vision_checkbox = ModernCheckBox(tr("settings.api.vision.check"))
+        form.addRow(tr("settings.api.vision.row"), self.vision_checkbox)
+        self.disable_thinking_checkbox = ModernCheckBox(tr("settings.api.thinking.check"))
+        self.disable_thinking_checkbox.toggled.connect(
+            self.model_providers.set_thinking_off
+        )
+        form.addRow(tr("settings.api.thinking.row"), self.disable_thinking_checkbox)
+
+        self.status_label = WrappedLabel()
         self.status_label.setStyleSheet("color: #909399; font-size: 12px;")
         self.api_provider_combo.currentIndexChanged.connect(
             self._on_api_provider_changed
         )
         self.base_url_input.textChanged.connect(self._invalidate_model_list)
         self.api_key_input.textChanged.connect(self._on_api_key_changed)
+        self.model_combo.currentTextChanged.connect(self._on_model_text_changed)
         self.vision_checkbox.toggled.connect(self._refresh_api_key_status)
         self._load_provider_fields()
         form.addRow("", self.status_label)
@@ -2636,10 +2734,18 @@ class SettingsDialog(QDialog):
             updates.changed.connect(self._refresh_update_section)
             self._refresh_update_section()
 
-    def _add_page(self, name: str, description: str, *, stretch: bool = True) -> QFormLayout:
+    def _add_page(
+        self,
+        name: str,
+        description: str,
+        *,
+        stretch: bool = True,
+        scrolls: bool = False,
+    ) -> QFormLayout:
         page = QWidget()
         page_layout = QVBoxLayout(page)
-        page_layout.setContentsMargins(0, 0, 0, 0)
+        # A scrolling page keeps its fields clear of the scroll bar.
+        page_layout.setContentsMargins(0, 0, 14 if scrolls else 0, 0)
         page_layout.setSpacing(8)
         heading = QLabel(name)
         heading.setStyleSheet("color: #303133; font-size: 15px; font-weight: 700;")
@@ -2658,13 +2764,15 @@ class SettingsDialog(QDialog):
         if stretch:
             page_layout.addStretch(1)
 
-        self.pages.addWidget(page)
+        self.pages.addWidget(ScrollingPage(page) if scrolls else page)
         self.page_list.addItem(name)
         return form
 
     def _show_page(self, row: int) -> None:
         self.pages.setCurrentIndex(row)
         fade_in(self.pages.currentWidget())
+        if row == self._api_page:
+            self._load_model_details()
 
     def _show_capture_error(self, message: str) -> None:
         self.shortcut_status_label.setText(message)
@@ -2736,6 +2844,17 @@ class SettingsDialog(QDialog):
         self.page_list.setCurrentRow(self._api_page)
         self.status_label.setText(message)
         self.status_label.setStyleSheet("color: #E6A23C; font-size: 12px;")
+        # The message is at the bottom of a page that may be scrolled up.
+        QTimer.singleShot(0, self._scroll_to_status)
+
+    def _scroll_to_status(self) -> None:
+        self.pages.widget(self._api_page).ensureWidgetVisible(self.status_label)
+
+    def _scroll_to_providers(self) -> None:
+        page = self.pages.widget(self._api_page)
+        # The last call wins: the choice above the table stays in view.
+        page.ensureWidgetVisible(self.model_providers.table_box, 0, 8)
+        page.ensureWidgetVisible(self.model_providers.served_by, 0, 8)
 
     def selected_api_provider(self) -> str:
         provider_id = self.api_provider_combo.currentData()
@@ -2754,6 +2873,7 @@ class SettingsDialog(QDialog):
             self.model_combo.currentText(),
             self.vision_checkbox.isChecked(),
             self.disable_thinking_checkbox.isChecked(),
+            self.model_providers.routing(),
         )
 
     def _load_provider_fields(self):
@@ -2771,24 +2891,124 @@ class SettingsDialog(QDialog):
         config = self._initial_settings.config_for(provider_id)
         values = self._drafts.get(provider_id, (
             config.base_url, config.model,
-            config.supports_vision, config.disable_thinking,
+            config.supports_vision, config.disable_thinking, config.routing,
         ))
         self.base_url_input.setText(values[0])
         self.vision_checkbox.setChecked(values[2])
         self.disable_thinking_checkbox.setChecked(values[3])
         self._populate_models(values[1])
+        if provider_id == OPENROUTER_API_PROVIDER:
+            self._routings[values[1].strip()] = values[4]
+        self._followed_model = None
+        self._options_due_for = None
+        self._follow_model()
         self._refresh_api_key_status()
+
+    def _on_model_text_changed(self, _text: str) -> None:
+        if (
+            self._filling_models
+            or self.selected_api_provider() != OPENROUTER_API_PROVIDER
+        ):
+            return
+        model = self.model_combo.currentText().strip()
+        previous = self._followed_model
+        if model == previous:
+            return
+        if previous is not None and self._options_due_for != previous:
+            self._model_options[previous] = (
+                self.vision_checkbox.isChecked(),
+                self.disable_thinking_checkbox.isChecked(),
+            )
+        self._follow_model()
+        options = self._model_options.get(model)
+        if options is not None:
+            self._options_due_for = None
+            self.vision_checkbox.setChecked(options[0])
+            self.disable_thinking_checkbox.setChecked(options[1])
+        else:
+            self._options_due_for = model
+            self._apply_model_options()
+
+    def _follow_model(self) -> None:
+        """Show the entered model's details and its own choice of providers."""
+        routed = self.selected_api_provider() == OPENROUTER_API_PROVIDER
+        if self._followed_model is not None:
+            self._routings[self._followed_model] = self.model_providers.routing()
+        self.model_providers.set_visible(routed)
+        self._details_timer.stop()
+        if not routed:
+            self._followed_model = None
+            return
+        model = self.model_combo.currentText().strip()
+        self._followed_model = model
+        # Providers are chosen per model: another one may not be served by the
+        # same ones, and the choice made for this one comes back with it.
+        self.model_providers.show_model(
+            model,
+            self._routings.get(model, default_routing(OPENROUTER_API_PROVIDER, model)),
+        )
+        details = self._model_details.get(model)
+        if details is not None:
+            self.model_providers.show_details(details)
+        elif not looks_like_model_id(model):
+            self.model_providers.show_failure(unknown_model=True)
+        else:
+            self._details_timer.start()
+
+    def _load_model_details(self) -> None:
+        model = self._followed_model
+        if (
+            not model
+            or self.pages.currentIndex() != self._api_page
+            or model in self._model_details
+            or not looks_like_model_id(model)
+        ):
+            return
+        self._details_timer.stop()
+        # The key only adds each provider's speed; without one the rest loads.
+        api_key = self.api_key() or provider_api_key(
+            OPENROUTER_API_PROVIDER,
+            credential_store_for_window(self.parent(), OPENROUTER_API_PROVIDER),
+        )
+        self.model_providers.show_loading()
+        self._details_loader.start(self.base_url_input.text(), model, api_key)
+
+    def _on_model_details_loaded(self, model, details, unknown) -> None:
+        if details is not None:
+            self._model_details[model] = details
+        if model != self._followed_model:
+            return
+        if details is None:
+            self.model_providers.show_failure(unknown_model=unknown)
+            return
+        self.model_providers.show_details(details)
+        self._apply_model_options()
+
+    def _apply_model_options(self) -> None:
+        """Set a newly chosen model's image and thinking options from its details."""
+        details = self._model_details.get(self._followed_model)
+        if details is None or self._options_due_for != self._followed_model:
+            return
+        self._options_due_for = None
+        self.vision_checkbox.setChecked(details.reads_images)
+        if details.thinks is not None:
+            self.disable_thinking_checkbox.setChecked(details.can_skip_thinking)
 
     def _populate_models(self, selected_model):
         models = self._model_lists.get(
             (self.selected_api_provider(), self.base_url_input.text().strip().rstrip("/")),
             (),
         )
-        self.model_combo.clear()
-        if selected_model and selected_model not in models:
-            self.model_combo.addItem(selected_model)
-        self.model_combo.addItems(models)
-        self.model_combo.setCurrentText(selected_model)
+        # Refilling the list passes through other models on its way back.
+        self._filling_models = True
+        try:
+            self.model_combo.clear()
+            if selected_model and selected_model not in models:
+                self.model_combo.addItem(selected_model)
+            self.model_combo.addItems(models)
+            self.model_combo.setCurrentText(selected_model)
+        finally:
+            self._filling_models = False
 
     def _invalidate_model_list(self, *_args):
         self._model_request_id += 1
@@ -2798,6 +3018,14 @@ class SettingsDialog(QDialog):
     def _on_api_key_changed(self, *_args):
         self._model_lists.clear()
         self._invalidate_model_list()
+        if self._followed_model and not any(
+            host.tokens_per_second is not None
+            for details in self._model_details.values()
+            for host in details.hosts
+        ):
+            # With a key, OpenRouter also says how fast each provider is.
+            self._model_details.clear()
+            self._details_timer.start()
 
     def fetch_models(self):
         if self._model_request_pending:
@@ -2880,6 +3108,10 @@ class SettingsDialog(QDialog):
                 config = ApiProviderConfig(*values)
                 if not config.model and provider_id == self.selected_api_provider():
                     raise ValueError("missing model")
+                if config == configs.get(provider_id):
+                    # Left as saved, a new installation's model included, so a
+                    # later version's preset doesn't replace it.
+                    continue
                 if config == provider_default_config(provider_id):
                     configs.pop(provider_id, None)
                 else:
@@ -2918,6 +3150,8 @@ class SettingsDialog(QDialog):
     def done(self, result: int) -> None:
         self._model_request_id += 1
         self._model_loader.stop()
+        self._details_loader.stop()
+        self._details_timer.stop()
         self.shortcut_button.cancel_capture()
         self.show_window_shortcut_button.cancel_capture()
         self.snip_shortcut_button.cancel_capture()

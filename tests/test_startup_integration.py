@@ -391,7 +391,7 @@ def test_primary_startup_enters_event_loop_without_initial_show_or_key_prompt(la
     assert launcher.events.index("event-loop") < launcher.events.index("update-ack")
 
 
-def test_a_first_start_connects_openrouter_with_gpt_6_luna(launcher, monkeypatch):
+def test_a_first_start_connects_openrouter_with_deepseek_1214(launcher, monkeypatch):
     calls = []
     monkeypatch.setattr(
         launcher.app,
@@ -405,7 +405,8 @@ def test_a_first_start_connects_openrouter_with_gpt_6_luna(launcher, monkeypatch
         OPENROUTER_API_PROVIDER,
         {"config": first_run_api_configs()[OPENROUTER_API_PROVIDER]},
     )]
-    assert calls[0][1]["config"].model == "openai/gpt-6-luna"
+    assert calls[0][1]["config"].model == "deepseek/deepseek-v4.1-flash-1214"
+    assert calls[0][1]["config"].routing.order[0] == "morph/fp8"
 
 
 def test_secondary_startup_exits_without_ipc_show_or_focus_change(launcher):

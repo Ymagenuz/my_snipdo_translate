@@ -89,26 +89,36 @@ The EXE currently has no Authenticode signature, so Windows SmartScreen may show
 - Mouse shortcuts block the native XButton1/XButton2/middle-button action, so a browser doesn't also go back, forward or middle-click. The low-level mouse callback runs on its own Win32 message thread and only posts the translation signal; it never touches the clipboard, the interface or the network.
 - Closing the main window normally just hides it in the system tray. To quit completely, use **Quit** in the tray menu.
 
-The **API** page in Settings has four independent configurations. All of them use the OpenAI Chat Completions format and let you edit the model; only **OpenAI-compatible (custom)** lets you edit the base URL — the other providers' base URLs are read-only:
+The **API** page in Settings has four independent configurations. All of them use the OpenAI Chat Completions format and let you edit the model; only **OpenAI-compatible (custom)** lets you edit the base URL — the other services' base URLs are read-only:
 
-| Provider | Initial base URL | Preset model | Optional environment variable | Windows credential target |
+| Service | Initial base URL | Preset model | Optional environment variable | Windows credential target |
 | --- | --- | --- | --- | --- |
 | GPTSAPI | `https://api.gptsapi.net/v1` | `gpt-5.4-nano` | `GPTSAPI_API_KEY` | `SnipDoTranslate/GPTSAPI` |
 | OpenAI-compatible | `https://api.openai.com/v1` | Empty; you choose or enter one | `OPENAI_API_KEY` | `SnipDoTranslate/OpenAICompatible` |
 | DeepSeek (official API) | `https://api.deepseek.com` | `deepseek-v4-flash` | `DEEPSEEK_API_KEY` | `SnipDoTranslate/DeepSeek` |
-| OpenRouter | `https://openrouter.ai/api/v1` | `openai/gpt-6-luna` | `OPENROUTER_API_KEY` | `SnipDoTranslate/OpenRouter` |
+| OpenRouter | `https://openrouter.ai/api/v1` | `deepseek/deepseek-v4.1-flash-1214` | `OPENROUTER_API_KEY` | `SnipDoTranslate/OpenRouter` |
 
-**OpenAI-compatible** is a separate configuration for the address and model of OpenAI or any compatible service. GPTSAPI keeps its original defaults and credentials. A new installation starts with **OpenRouter** and the model `openai/gpt-6-luna`, with **The selected model accepts images (OCR)** and **Turn off thinking** ticked; settings saved by an earlier version keep their provider and any model you set. If you already use OpenRouter without having set a model of your own, you move from the old preset `openai/gpt-5.6-luna` to `openai/gpt-6-luna`. The model IDs in the table are only the app's presets; which models you can actually use depends on the service and your account.
+**OpenAI-compatible** is a separate configuration for the address and model of OpenAI or any compatible service. GPTSAPI keeps its original defaults and credentials. A new installation starts with **OpenRouter** and the model `deepseek/deepseek-v4.1-flash-1214`, served by the recommended providers, with **The selected model accepts images (OCR)** and **Turn off thinking** ticked; settings saved by an earlier version keep their service and the model saved in them, such as `openai/gpt-6-luna`, the previous starting model. Only if your settings name no OpenRouter model at all do you move to the new preset. The model IDs in the table are only the app's presets; which models you can actually use depends on the service and your account.
 
 To configure or switch models:
 
-1. Open Settings, choose a provider and enter that service's API key. With **OpenAI-compatible (custom)** you can edit the base URL; the other providers' URLs are read-only. The base URL is the API root the service gives you, without `/chat/completions` or `/models`.
-2. Click **Fetch models**. The app requests `/models` at the address you entered in the background, using the key you just typed if there is one, otherwise the selected provider's environment variable or Windows credential.
+1. Open Settings, choose a service and enter its API key. With **OpenAI-compatible (custom)** you can edit the base URL; the other services' URLs are read-only. The base URL is the API root the service gives you, without `/chat/completions` or `/models`.
+2. Click **Fetch models**. The app requests `/models` at the address you entered in the background, using the key you just typed if there is one, otherwise the selected service's environment variable or Windows credential.
 3. Once models are fetched, type in the model list to search; matching is case-insensitive on any part of the model ID. You can also pick a model or type a full model ID. If the service has no model list or fetching fails, you can still enter a model by hand and save.
-4. Set **Image input** to match the selected model, and only turn it on when the service and model really accept images. When it's off, the app refuses OCR before sending anything and keeps the source file it was given. The DeepSeek preset has image input off.
-5. Under **Request options**, tick **Turn off thinking** if needed, then save. For OpenRouter the request includes `reasoning: {"effort": "none"}`; for other providers it includes the `thinking: {"type": "disabled"}` extension, which only works with services and models that support it. The DeepSeek preset has it on. Turning thinking off usually shortens the wait for the first word noticeably; if the selected model requires reasoning and returns an error, untick it.
+4. Set **Image input** to match the selected model, and only turn it on when the service and model really accept images. When it's off, the app refuses OCR before sending anything and keeps the source file it was given. The DeepSeek preset has image input off. On OpenRouter, choosing another model sets this and **Turn off thinking** from the model's details; you can still change both.
+5. Under **Request options**, tick **Turn off thinking** if needed, then save. For OpenRouter the request includes `reasoning: {"effort": "none"}`; for other services it includes the `thinking: {"type": "disabled"}` extension, which only works with services and models that support it. The DeepSeek and OpenRouter presets have it on. Turning thinking off usually shortens the wait for the first word noticeably; if the selected model requires reasoning and returns an error, untick it.
 
-Each provider keeps its own base URL, model and capability options, and keeps using the saved configuration after switching providers or restarting; changing models doesn't require rebuilding the app. API keys are also stored per provider, and leaving the key field blank never clears an existing credential. If no key is given and none is available, the app asks for one when a request needs it. Fetching models only reads the list and never saves the key you typed.
+OpenRouter passes each request on to one of the providers that run the model, and their prices, speed and handling of your text differ. For OpenRouter, the page therefore also shows:
+
+- **The model's details:** when it was released, whether it reads images and thinks, and roughly what 1,000 word lookups and 1,000 short passages cost. The estimates use the token counts the app's own requests averaged in a test with DeepSeek V4.1 Flash 1214, so other models can differ somewhat.
+- **Served by:** **Recommended providers**, **My own list** or **Automatic**, where OpenRouter chooses each time. The recommended ones, available for the preset model, are Morph, then Particle AI, then DeepInfra.
+- **Tried in order:** your providers, first choice on top. The arrows move one up or down and × removes it. **If all of these are down, use any other provider** decides whether anyone else may step in; without it, the request stops with an error.
+- **Choose providers:** a table of the model's providers with their prices, and with an API key also their speed over the last half hour. Tick as many as you like, and click a heading to sort. *Low precision* marks providers that run a model compressed to 6 bits or fewer, which can cost quality.
+- **Only providers that don't keep your text:** limits the table, your list and any provider that steps in to those OpenRouter lists as keeping no data (zero data retention).
+
+The choice belongs to the model: another model starts with its own, and going back brings the earlier one back while Settings is open. The app asks for providers' standard prices only, never for faster tiers that cost several times as much. The details come from OpenRouter's public lists, which the app requests when you open the page or change the model; this is free, and sends the model ID and, if there is one, your OpenRouter key, but never any text.
+
+Each service keeps its own base URL, model and capability options, and keeps using the saved configuration after switching services or restarting; changing models doesn't require rebuilding the app. API keys are also stored per service, and leaving the key field blank never clears an existing credential. If no key is given and none is available, the app asks for one when a request needs it. Fetching models only reads the list and never saves the key you typed.
 
 Common command-line entry points:
 

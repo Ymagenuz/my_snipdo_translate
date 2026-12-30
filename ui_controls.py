@@ -39,6 +39,7 @@ from PyQt6.QtWidgets import (
     QGraphicsDropShadowEffect,
     QGraphicsPathItem,
     QGraphicsScene,
+    QLabel,
     QLineEdit,
     QMenu,
     QScrollBar,
@@ -588,6 +589,56 @@ class DropdownComboBox(QComboBox):
         painter.end()
 
 
+class WrappedLabel(QLabel):
+    """A label that wraps and is exactly as tall as its lines.
+
+    Layouts guess the height of an ordinary wrapping label: in a form one
+    line stands in a gap two or three lines tall, and inside a box in a form
+    the guess can fall short, so what follows overlaps. This one fixes its
+    own height whenever its width, text or font changes.
+    """
+
+    def __init__(self, text: str = "", parent: QWidget | None = None):
+        super().__init__(text, parent)
+        self._laid_out = False
+        self.setWordWrap(True)
+        self._fit()
+
+    def hasHeightForWidth(self):
+        return False
+
+    def _fit(self) -> None:
+        margins = self.contentsMargins()
+        height = self.fontMetrics().height() + margins.top() + margins.bottom()
+        if self._laid_out:
+            # Qt never answers with less than the minimum set last time.
+            self.setMinimumHeight(0)
+            height = max(height, self.heightForWidth(self.width()))
+        self.setFixedHeight(height)
+
+    def setText(self, text):
+        super().setText(text)
+        self._fit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width() or not self._laid_out:
+            self._laid_out = True
+            self._fit()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._fit()
+
+
+class NoWheelComboBox(DropdownComboBox):
+    """A drop-down that leaves the wheel to the page it is on."""
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
 class ModernCheckBox(QCheckBox):
     """A check box with a rounded box that fills with teal when ticked.
 
@@ -646,58 +697,77 @@ class ModernCheckBox(QCheckBox):
         painter = QStylePainter(self)
         painter.drawControl(QStyle.ControlElement.CE_CheckBoxLabel, label)
 
-        box = self.indicator_rect()
-        state = self.checkState()
-        enabled = self.isEnabled()
-        hovered = enabled and self.underMouse()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        if (
-            option.state & QStyle.StateFlag.State_HasFocus
-            and option.state & QStyle.StateFlag.State_KeyboardFocusChange
-        ):
-            ring = QColor(ACCENT)
-            ring.setAlphaF(0.35)
-            painter.setPen(QPen(ring, 2.0))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(
-                box.adjusted(-2.0, -2.0, 2.0, 2.0), self.RADIUS + 2, self.RADIUS + 2
-            )
-        if state == Qt.CheckState.Unchecked:
-            border = (
-                self.DISABLED_COLOR if not enabled
-                else self.TICKED_COLOR if hovered
-                else self.BORDER_COLOR
-            )
-            painter.setPen(QPen(border, 1.0))
-            painter.setBrush(QColor("#FFFFFF") if enabled else self.DISABLED_FILL)
-            painter.drawRoundedRect(
-                box.adjusted(0.5, 0.5, -0.5, -0.5), self.RADIUS, self.RADIUS
-            )
-            painter.end()
-            return
-
-        fill = (
-            self.DISABLED_TICKED if not enabled
-            else self.HOVER_COLOR if hovered
-            else self.TICKED_COLOR
+        paint_check_box(
+            painter,
+            self.indicator_rect(),
+            self.checkState(),
+            enabled=self.isEnabled(),
+            hovered=self.isEnabled() and self.underMouse(),
+            focused=bool(
+                option.state & QStyle.StateFlag.State_HasFocus
+                and option.state & QStyle.StateFlag.State_KeyboardFocusChange
+            ),
         )
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(fill)
-        painter.drawRoundedRect(box, self.RADIUS, self.RADIUS)
-        pen = QPen(QColor("#FFFFFF"), 1.8)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        left, top = box.left(), box.top()
-        if state == Qt.CheckState.PartiallyChecked:
-            painter.drawLine(QPointF(left + 4.5, top + 8.0), QPointF(left + 11.5, top + 8.0))
-        else:
-            tick = QPainterPath(QPointF(left + 4.2, top + 8.4))
-            tick.lineTo(left + 7.0, top + 11.1)
-            tick.lineTo(left + 11.9, top + 5.4)
-            painter.drawPath(tick)
         painter.end()
+
+
+def paint_check_box(
+    painter: QPainter,
+    box: QRectF,
+    state: Qt.CheckState,
+    *,
+    enabled: bool = True,
+    hovered: bool = False,
+    focused: bool = False,
+) -> None:
+    """Draw ModernCheckBox's box, for rows that draw themselves too."""
+    look = ModernCheckBox
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    if focused:
+        ring = QColor(ACCENT)
+        ring.setAlphaF(0.35)
+        painter.setPen(QPen(ring, 2.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(
+            box.adjusted(-2.0, -2.0, 2.0, 2.0), look.RADIUS + 2, look.RADIUS + 2
+        )
+    if state == Qt.CheckState.Unchecked:
+        border = (
+            look.DISABLED_COLOR if not enabled
+            else look.TICKED_COLOR if hovered
+            else look.BORDER_COLOR
+        )
+        painter.setPen(QPen(border, 1.0))
+        painter.setBrush(QColor("#FFFFFF") if enabled else look.DISABLED_FILL)
+        painter.drawRoundedRect(
+            box.adjusted(0.5, 0.5, -0.5, -0.5), look.RADIUS, look.RADIUS
+        )
+        painter.restore()
+        return
+
+    fill = (
+        look.DISABLED_TICKED if not enabled
+        else look.HOVER_COLOR if hovered
+        else look.TICKED_COLOR
+    )
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(fill)
+    painter.drawRoundedRect(box, look.RADIUS, look.RADIUS)
+    pen = QPen(QColor("#FFFFFF"), 1.8)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    left, top = box.left(), box.top()
+    if state == Qt.CheckState.PartiallyChecked:
+        painter.drawLine(QPointF(left + 4.5, top + 8.0), QPointF(left + 11.5, top + 8.0))
+    else:
+        tick = QPainterPath(QPointF(left + 4.2, top + 8.4))
+        tick.lineTo(left + 7.0, top + 11.1)
+        tick.lineTo(left + 11.9, top + 5.4)
+        painter.drawPath(tick)
+    painter.restore()
 
 
 _OWN_SCREEN = "ownScreenText"

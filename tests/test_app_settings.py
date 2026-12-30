@@ -13,6 +13,7 @@ from api_providers import (
     OPENAI_COMPATIBLE_API_PROVIDER,
     OPENROUTER_API_PROVIDER,
     ApiProviderConfig,
+    ProviderRouting,
     get_api_provider,
     provider_default_config,
 )
@@ -242,15 +243,16 @@ def test_load_migrates_legacy_payload_to_default_provider(tmp_path: Path):
     assert not settings.api_configs
 
 
-def test_a_new_installation_uses_openrouter_with_gpt_6_luna(tmp_path: Path):
+def test_a_new_installation_uses_openrouter_with_deepseek_1214(tmp_path: Path):
     settings = load_settings(tmp_path / "settings.json")
 
     assert settings.api_provider == OPENROUTER_API_PROVIDER
-    assert settings.config_for(OPENROUTER_API_PROVIDER) == ApiProviderConfig(
-        "https://openrouter.ai/api/v1", DEFAULT_API_MODEL, True, True,
+    assert settings.config_for(OPENROUTER_API_PROVIDER) == provider_default_config(
+        OPENROUTER_API_PROVIDER
     )
     provider = settings.resolved_provider()
-    assert provider.model == "openai/gpt-6-luna"
+    assert provider.model == DEFAULT_API_MODEL
+    assert provider.routing.order == ("morph/fp8", "particle-ai/us", "deepinfra/fp8")
     assert provider.supports_vision is True
     assert provider.disable_thinking is True
     assert settings.config_for(GPTSAPI_API_PROVIDER) == provider_default_config(
@@ -275,7 +277,73 @@ def test_saved_openrouter_settings_without_a_model_follow_the_preset(tmp_path: P
 
     settings = load_settings(path)
 
+    assert settings.resolved_provider().model == DEFAULT_API_MODEL
+    assert settings.resolved_provider().disable_thinking is True
+
+
+def _openrouter_payload(**config) -> dict:
+    return {
+        **_valid_mouse_payload(),
+        "api_provider": OPENROUTER_API_PROVIDER,
+        "show_window_shortcut": None,
+        "api_configs": {OPENROUTER_API_PROVIDER: {
+            "base_url": "https://openrouter.ai/api/v1",
+            "model": "openai/gpt-6-luna",
+            "supports_vision": True,
+            "disable_thinking": True,
+            **config,
+        }},
+    }
+
+
+def test_a_model_saved_before_providers_could_be_chosen_is_kept(tmp_path: Path):
+    path = tmp_path / "settings.json"
+    _write_json(path, _openrouter_payload())
+
+    settings = load_settings(path)
+
     assert settings.resolved_provider().model == "openai/gpt-6-luna"
+    assert settings.resolved_provider().routing == ProviderRouting()
+    save_settings_atomic(path, settings)
+    # Left out, so an earlier version can still read the file.
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert "routing" not in saved["api_configs"][OPENROUTER_API_PROVIDER]
+
+
+@pytest.mark.parametrize("routing", [
+    ProviderRouting(("together/spot", "morph/fp8"), False, False),
+    ProviderRouting(("morph/fp8",), True, True),
+    ProviderRouting(zdr=True),
+])
+def test_chosen_providers_round_trip(tmp_path: Path, routing: ProviderRouting):
+    path = tmp_path / "settings.json"
+    settings = AppSettings(api_configs={OPENROUTER_API_PROVIDER: ApiProviderConfig(
+        "https://openrouter.ai/api/v1", "some/model", True, False, routing,
+    )})
+
+    save_settings_atomic(path, settings)
+
+    assert load_settings(path) == settings
+    assert load_settings(path).resolved_provider().routing == routing
+
+
+@pytest.mark.parametrize("routing", [
+    None,
+    [],
+    {},
+    {"order": ["morph"], "allow_fallbacks": True},
+    {"order": ["morph"], "allow_fallbacks": True, "zdr": True, "sort": "price"},
+    {"order": "morph", "allow_fallbacks": True, "zdr": True},
+    {"order": [["morph"]], "allow_fallbacks": True, "zdr": True},
+    {"order": ["morph", "morph"], "allow_fallbacks": True, "zdr": True},
+    {"order": ["morph"], "allow_fallbacks": "yes", "zdr": True},
+])
+def test_invalid_saved_routing_is_rejected(tmp_path: Path, routing):
+    path = tmp_path / "settings.json"
+    _write_json(path, _openrouter_payload(routing=routing))
+
+    with pytest.raises(SettingsDataError):
+        load_settings(path)
 
 
 def test_cleared_show_window_shortcut_round_trips_as_json_null(tmp_path: Path):

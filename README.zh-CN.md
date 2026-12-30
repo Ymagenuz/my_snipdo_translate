@@ -96,17 +96,27 @@ Release 标题和发行说明使用英文撰写：
 | GPTSAPI | `https://api.gptsapi.net/v1` | `gpt-5.4-nano` | `GPTSAPI_API_KEY` | `SnipDoTranslate/GPTSAPI` |
 | OpenAI 兼容 | `https://api.openai.com/v1` | 留空，由用户选择或输入 | `OPENAI_API_KEY` | `SnipDoTranslate/OpenAICompatible` |
 | DeepSeek 官方接口 | `https://api.deepseek.com` | `deepseek-v4-flash` | `DEEPSEEK_API_KEY` | `SnipDoTranslate/DeepSeek` |
-| OpenRouter | `https://openrouter.ai/api/v1` | `openai/gpt-6-luna` | `OPENROUTER_API_KEY` | `SnipDoTranslate/OpenRouter` |
+| OpenRouter | `https://openrouter.ai/api/v1` | `deepseek/deepseek-v4.1-flash-1214` | `OPENROUTER_API_KEY` | `SnipDoTranslate/OpenRouter` |
 
-`OpenAI 兼容` 是独立配置，可以填写 OpenAI 或其他兼容服务的地址和模型。GPTSAPI 保留原有默认配置与凭据。新安装默认使用 **OpenRouter** 和模型 `openai/gpt-6-luna`，并勾选“所选模型支持图片输入（OCR）”和“发送禁用思考参数”；旧版本保存的设置会保留原来的服务和自定义的模型；已在使用 OpenRouter 但未自定义模型的用户会从旧预设 `openai/gpt-5.6-luna` 改用 `openai/gpt-6-luna`。表中的模型 ID 只是应用预设；实际可用模型取决于所选服务及账号权限。
+`OpenAI 兼容` 是独立配置，可以填写 OpenAI 或其他兼容服务的地址和模型。GPTSAPI 保留原有默认配置与凭据。新安装默认使用 **OpenRouter** 和模型 `deepseek/deepseek-v4.1-flash-1214`，由推荐的供应商提供服务，并勾选“所选模型支持图片输入（OCR）”和“发送禁用思考参数”；旧版本保存的设置会保留原来的服务和其中保存的模型，例如之前的默认模型 `openai/gpt-6-luna`；只有设置中完全没有 OpenRouter 模型时，才会改用新预设。表中的模型 ID 只是应用预设；实际可用模型取决于所选服务及账号权限。
 
 配置或切换模型：
 
 1. 打开设置并选择接口，填写该服务的 API Key。使用“OpenAI 兼容接口（自定义）”时可以编辑 Base URL；其他接口的地址只读。Base URL 应为服务提供的 API 根地址，不包含 `/chat/completions` 或 `/models`。
 2. 点击“获取模型”，程序会在后台请求当前填写地址的 `/models`，优先使用当前输入的 Key；留空时使用所选接口已有的环境变量或 Windows 凭据。
 3. 获取模型后，可在模型下拉框中输入关键词搜索，按模型 ID 包含的文字匹配且不区分大小写；也可以直接选择模型或输入完整模型 ID。服务不支持模型列表或获取失败时，仍可手动输入并保存。
-4. 根据所选模型配置图片输入/OCR 能力。只有服务和模型实际支持图片输入时才启用；关闭时，程序会在执行 OCR 前拒绝请求并保留传入的源文件。DeepSeek 预设关闭图片输入。
-5. 按需设置“禁用思考”，然后保存。OpenRouter 接口会在请求中加入 `reasoning: {"effort": "none"}`，其他接口加入 `thinking: {"type": "disabled"}` 扩展，仅适用于支持此参数的服务和模型；DeepSeek 预设启用。关闭思考通常能明显缩短首字等待时间；若所选模型要求必须推理并返回错误，请取消勾选。
+4. 根据所选模型配置图片输入/OCR 能力。只有服务和模型实际支持图片输入时才启用；关闭时，程序会在执行 OCR 前拒绝请求并保留传入的源文件。DeepSeek 预设关闭图片输入。使用 OpenRouter 时，更换模型会根据模型的详细信息自动设置此项和“禁用思考”，之后仍可手动修改。
+5. 按需设置“禁用思考”，然后保存。OpenRouter 接口会在请求中加入 `reasoning: {"effort": "none"}`，其他接口加入 `thinking: {"type": "disabled"}` 扩展，仅适用于支持此参数的服务和模型；DeepSeek 和 OpenRouter 预设启用。关闭思考通常能明显缩短首字等待时间；若所选模型要求必须推理并返回错误，请取消勾选。
+
+OpenRouter 会把每次请求转给运行该模型的某个供应商，各供应商的价格、速度和对文本的处理方式都不同。因此选择 OpenRouter 时，页面还会显示：
+
+- **模型的详细信息：** 发布日期、是否支持图片和思考，以及每 1,000 次查词和每 1,000 段短文的大致费用。估算采用本程序用 DeepSeek V4.1 Flash 1214 测试时的平均 token 用量，其他模型可能略有出入。
+- **供应商：** “推荐的供应商”“自选列表”或“自动”（每次由 OpenRouter 选择）。推荐的供应商适用于预设模型，依次为 Morph、Particle AI 和 DeepInfra。
+- **依次尝试：** 你选择的供应商，首选在最上面。用箭头上移或下移，用 × 移除。“以上供应商均不可用时，使用其他供应商”决定是否允许其他供应商接替；取消勾选后，请求会中止并提示错误。
+- **选择供应商：** 列出该模型的供应商及价格；有 API Key 时还会显示最近半小时的速度。可勾选多个，点击列标题可排序。“低精度”表示供应商运行的是压缩到 6 位或更低的模型，质量可能下降。
+- **仅使用不保留文本的供应商：** 表格、你的列表以及接替的供应商都只限于 OpenRouter 标明不保留数据（zero data retention）的供应商。
+
+供应商的选择与模型对应：更换模型后使用该模型自己的选择；在设置窗口关闭之前换回原模型，会恢复之前的选择。程序只使用供应商的标准价格，不会使用价格高出数倍的高速档。详细信息来自 OpenRouter 的公开列表，在打开此页或更换模型时获取；获取是免费的，只发送模型 ID 和已有的 OpenRouter Key，不发送任何文本。
 
 各接口分别保留服务地址、模型和能力选项，切换接口及重启后仍使用已保存的配置；更换模型无需重新打包程序。API Key 也按接口独立保存，输入框留空不会清除已有凭据；未提供 Key 且没有可用凭据时，程序会在需要请求时提示输入。获取模型只读取列表，不会自动保存当前输入的 Key。
 

@@ -15,6 +15,7 @@ from api_providers import (
     GPTSAPI_API_PROVIDER,
     ApiProviderConfig,
     ApiProviderSpec,
+    ProviderRouting,
     first_run_api_configs,
     get_api_provider,
     provider_default_config,
@@ -51,6 +52,9 @@ _ROOT_FIELDS = _LANGUAGE_ROOT_FIELDS | {"snip_shortcut"}
 _API_CONFIG_FIELDS = frozenset(
     {"base_url", "model", "supports_vision", "disable_thinking"}
 )
+# Written only where providers were chosen; left out, OpenRouter chooses.
+_ROUTED_API_CONFIG_FIELDS = _API_CONFIG_FIELDS | {"routing"}
+_ROUTING_FIELDS = frozenset({"order", "allow_fallbacks", "zdr"})
 _SHORTCUT_FIELDS = frozenset(
     {"kind", "mouse_button", "virtual_key", "modifiers", "display"}
 )
@@ -380,12 +384,29 @@ def _decode_api_configs(value: object) -> dict[str, ApiProviderConfig]:
             raise SettingsDataError("unsupported API provider in api_configs")
         if not isinstance(config, dict):
             raise SettingsDataError("API configuration must be an object")
-        _require_exact_fields(config, _API_CONFIG_FIELDS)
+        values = dict(config)
+        if "routing" in config:
+            _require_exact_fields(config, _ROUTED_API_CONFIG_FIELDS)
+            values["routing"] = _decode_routing(config["routing"])
+        else:
+            _require_exact_fields(config, _API_CONFIG_FIELDS)
         try:
-            configs[provider_id] = ApiProviderConfig(**config)
+            configs[provider_id] = ApiProviderConfig(**values)
         except ValueError as exc:
             raise SettingsDataError(str(exc)) from exc
     return configs
+
+
+def _decode_routing(value: object) -> ProviderRouting:
+    if not isinstance(value, dict):
+        raise SettingsDataError("routing must be an object")
+    _require_exact_fields(value, _ROUTING_FIELDS)
+    if not isinstance(value["order"], list):
+        raise SettingsDataError("routing order must be an array")
+    try:
+        return ProviderRouting(**value)
+    except ValueError as exc:
+        raise SettingsDataError(str(exc)) from exc
 
 
 def load_settings(path: Path) -> AppSettings:
@@ -414,6 +435,22 @@ def _encode_shortcut(binding: ShortcutBinding | None) -> dict[str, object] | Non
     }
 
 
+def _encode_api_config(config: ApiProviderConfig) -> dict[str, object]:
+    encoded: dict[str, object] = {
+        "base_url": config.base_url,
+        "model": config.model,
+        "supports_vision": config.supports_vision,
+        "disable_thinking": config.disable_thinking,
+    }
+    if not config.routing.is_automatic:
+        encoded["routing"] = {
+            "order": list(config.routing.order),
+            "allow_fallbacks": config.routing.allow_fallbacks,
+            "zdr": config.routing.zdr,
+        }
+    return encoded
+
+
 def _encode_settings(settings: AppSettings) -> dict[str, object]:
     if not isinstance(settings, AppSettings):
         raise SettingsDataError("settings must be an AppSettings instance")
@@ -421,12 +458,7 @@ def _encode_settings(settings: AppSettings) -> dict[str, object]:
         "enabled": settings.enabled,
         "api_provider": settings.api_provider,
         "api_configs": {
-            provider_id: {
-                "base_url": config.base_url,
-                "model": config.model,
-                "supports_vision": config.supports_vision,
-                "disable_thinking": config.disable_thinking,
-            }
+            provider_id: _encode_api_config(config)
             for provider_id, config in settings.api_configs.items()
         },
         "back_translation": settings.back_translation,
